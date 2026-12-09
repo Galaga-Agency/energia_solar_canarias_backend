@@ -19,7 +19,7 @@ class GoodWeHttpIntegracion extends HttpClient
     public function __construct(private string $contador) {}
     public function post($url, $headers = [], $data = '')
     {
-        if ($url !== 'https://goodwe.invalid/api/v1/Common/CrossLogin') {
+        if ($url !== 'https://goodwe.invalid/login') {
             throw new RuntimeException('La prueba no permite peticiones reales');
         }
         $f = fopen($this->contador, 'c+');
@@ -32,7 +32,7 @@ class GoodWeHttpIntegracion extends HttpClient
         flock($f, LOCK_UN);
         fclose($f);
         usleep(300000);
-        return json_encode(['hasError' => false, 'data' => [
+        return json_encode(['code' => '00000', 'data' => [
             'uid' => 'uid-simulado', 'timestamp' => 1792400000000 + $numero,
             'token' => 'token-simulado-' . $numero,
             'client' => 'web', 'version' => 'v-prueba', 'language' => 'es',
@@ -43,7 +43,7 @@ class GoodWeHttpIntegracion extends HttpClient
 function servicioPrueba(string $cuenta, string $contador): GoodWeSesionService
 {
     return new GoodWeSesionService(new GoodWeSesionDB(), new GoodWeHttpIntegracion($contador),
-        'https://goodwe.invalid', $cuenta, 'password-simulado');
+        'https://goodwe.invalid', $cuenta, 'password-simulado', 'https://goodwe.invalid/login');
 }
 
 if (($argv[1] ?? '') === 'worker') {

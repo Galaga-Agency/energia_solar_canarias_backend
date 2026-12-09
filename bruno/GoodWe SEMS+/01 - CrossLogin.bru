@@ -5,37 +5,54 @@ meta {
 }
 
 post {
-  url: https://www.semsportal.com/api/v1/Common/CrossLogin
+  url: https://eu-gateway.semsportal.com/web/sems/sems-user/api/v1/auth/cross-login
   body: json
   auth: none
 }
 
 headers {
   Content-Type: application/json
-  Token: {"version":"v2.1.0","client":"ios","language":"en"}
+  token: {"uid":"","timestamp":0,"token":"","client":"semsPlusWeb","version":"","language":"en"}
+  currentLang: en
 }
 
 body:json {
   {
     "account": "{{goodwe_account}}",
-    "pwd": "{{goodwe_password}}"
+    "pwd": "",
+    "agreement": 1,
+    "isLocal": false,
+    "isChinese": false
   }
+}
+
+script:pre-request {
+  // Igual que la web de SEMS+ (y GoodWeSesionService): contraseña en MD5 y Base64,
+  // y la cabecera `token` vacia firmada en X-Signature.
+  const CryptoJS = require('crypto-js');
+  const cuerpo = req.getBody();
+  cuerpo.pwd = CryptoJS.enc.Base64.stringify(CryptoJS.enc.Utf8.parse(CryptoJS.MD5(bru.getEnvVar('goodwe_password')).toString()));
+  req.setBody(cuerpo);
+  const ms = Date.now();
+  req.setHeader('X-Signature', CryptoJS.enc.Base64.stringify(CryptoJS.enc.Utf8.parse(CryptoJS.SHA256(ms + '@@').toString() + '@' + ms)));
 }
 
 script:post-response {
   const d = res.body && res.body.data;
-  if (d && d.token) {
+  if (res.body && res.body.code === '00000' && d && d.token) {
     bru.setVar('goodwe_token_header', JSON.stringify({
       uid: d.uid, timestamp: d.timestamp, token: d.token,
-      client: 'ios', version: 'v2.1.0', language: 'en'
+      client: d.client, version: d.version, language: d.language
     }));
-    console.log('Login GoodWe OK. api regional: ' + res.body.api);
+    console.log('Login GoodWe (SEMS+) OK');
   } else {
-    console.log('Login GoodWe fallido: ' + JSON.stringify(res.body && res.body.msg));
+    console.log('Login GoodWe fallido: ' + JSON.stringify(res.body && (res.body.translationCode || res.body.code)));
   }
 }
 
 docs {
-  El mismo login que GoodWeService::crossLogin(). Guarda la cabecera `token`
-  (JSON con uid, timestamp, token...) en `goodwe_token_header` para el resto.
+  El mismo login que GoodWeSesionService::renovar(). El del portal antiguo
+  (www.semsportal.com/api/v1/Common/CrossLogin) se cerro el 22/10/2026 y responde
+  "Email or password error" aunque la contraseña sea buena.
+  Guarda la sesion (client semsPlusWeb) en `goodwe_token_header` para el resto.
 }

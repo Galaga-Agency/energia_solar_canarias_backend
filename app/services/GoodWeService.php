@@ -6,6 +6,7 @@ require_once __DIR__ . '/GoodWeSemsPlus.php';
 require_once __DIR__ . '/GoodWeSesionService.php';
 require_once __DIR__ . '/CacheApiService.php';
 require_once __DIR__ . '/GoodWeCachePolitica.php';
+require_once __DIR__ . '/GeocodificadorService.php';
 
 
 class GoodWeService
@@ -21,7 +22,8 @@ class GoodWeService
         $this->httpClient = new HttpClient();
         $this->sesion = new GoodWeSesionService(
             new GoodWeSesionDB(), $this->httpClient,
-            (string) GoodWe::$url, (string) GoodWe::$account, (string) GoodWe::$pwd
+            (string) GoodWe::$url, (string) GoodWe::$account, (string) GoodWe::$pwd,
+            (string) ($_ENV['GOODWE_LOGIN_URL'] ?? GoodWeSesionService::URL_LOGIN)
         );
         $this->precioService = new PrecioService();
         $this->cache = new CacheApiService(Conexion::getInstance()->getConexion());
@@ -75,25 +77,17 @@ class GoodWeService
     public function getPlantPowerRealtime($powerStationId)
     {
         try {
-            $decodedResponse = json_decode($this->peticionConSesion(
-                'POST', GoodWe::$url . 'api/v2/PowerStation/GetPowerflow',
-                ['PowerStationId' => $powerStationId]
-            ), true);
-            // SEMS+ sirve de respaldo en plantas sin flujo en SEMS antiguo.
-            if (empty($decodedResponse['data']['powerflow'])) {
-                try {
-                    $plus = $this->peticionSemsPlus('GET', GoodWeSemsPlus::RUTA_FLUJO . '?stationId=' . rawurlencode($powerStationId));
-                    $flujo = GoodWeSemsPlus::flujoComoPowerflow($plus);
-                    if ($flujo !== null) {
-                        $decodedResponse['data']['powerflow'] = $flujo;
-                        $decodedResponse['data']['hasPowerflow'] = true;
-                        if (isset($plus['_cache'])) $decodedResponse['_cache'] = $plus['_cache'];
-                    }
-                } catch (Exception $e) {
-                    error_log('GoodWe: flujo de SEMS+ no disponible para ' . $powerStationId . ': ' . $e->getMessage());
-                }
+            // Solo SEMS+: GetPowerflow del portal antiguo responde "system error" desde su cierre.
+            $plus = $this->peticionSemsPlus('GET', GoodWeSemsPlus::RUTA_FLUJO . '?stationId=' . rawurlencode($powerStationId));
+            $flujo = GoodWeSemsPlus::flujoComoPowerflow($plus);
+            $respuesta = [
+                'hasError' => false, 'code' => 0, 'msg' => 'success',
+                'data' => ['stationId' => (string) $powerStationId, 'powerflow' => $flujo, 'hasPowerflow' => $flujo !== null],
+            ];
+            if (isset($plus['_cache'])) {
+                $respuesta['_cache'] = $plus['_cache'];
             }
-            return $decodedResponse;
+            return $respuesta;
         } catch (Exception $e) {
             return ['error' => $e->getMessage()];
         }
@@ -135,9 +129,13 @@ class GoodWeService
      * con la misma cuenta lo ha invalidado: GoodWe solo admite una sesion por
      * cuenta). Se hace login y se reintenta UNA vez.
      */
-    private function peticionSemsPlus(string $metodo, string $ruta, ?array $cuerpo = null): array
+    private function peticionSemsPlus(string $metodo, string $ruta, ?array $cuerpo = null, string $servicio = 'sems-plant'): array
     {
         $base = rtrim($_ENV['GOODWE_PLUS_URL'] ?? 'https://eu-gateway.semsportal.com/web/sems/sems-plant/api', '/') . '/';
+        // Mismo gateway para los demas servicios de SEMS+ (las alarmas viven en sems-alarm).
+        if ($servicio !== 'sems-plant') {
+            $base = str_replace('/sems-plant/', '/' . $servicio . '/', $base);
+        }
         $respuesta = json_decode($this->peticionConSesion($metodo, $base . $ruta, $cuerpo ?? []), true);
         if (($respuesta['code'] ?? null) !== GoodWeSemsPlus::OK) {
             throw new RuntimeException('SEMS+ no pudo completar la consulta');
@@ -307,117 +305,182 @@ class GoodWeService
     }
 
     /**
-     * Todas las plantas de la cuenta.
+     * Todas las plantas de la cuenta, desde SEMS+ y con la forma de QueryPowerStationMonitor.
      *
-     * GoodWe devuelve como mucho 50 por pagina aunque se le pidan 200, y aqui
-     * solo se pedia la primera: con 91 plantas en la cuenta, 41 no salian en
-     * la app. Se van pidiendo paginas hasta tener `record` (o hasta $pageSize).
+     * SEMS+ devuelve como mucho 100 por pagina: se van pidiendo paginas hasta tener
+     * `total` (o hasta $pageSize). Con la pagina 1 se devuelve la lista completa.
      */
     public function GetAllPlants($page = 1, $pageSize = 200)
     {
-        $primera = $this->paginaPlantas($page, $pageSize);
-        $total = (int) ($primera['data']['record'] ?? 0);
-        if (!isset($primera['data']['list']) || $page != 1) {
-            return $primera;
-        }
-
-        $lista = $primera['data']['list'];
-        $tope = min($total, (int) $pageSize);
-        $porPagina = max(count($lista), 1);
-        for ($pagina = 2; count($lista) < $tope && $pagina <= 100; $pagina++) {
-            $siguiente = $this->paginaPlantas($pagina, $porPagina);
-            $mas = $siguiente['data']['list'] ?? [];
-            if (!$mas) {
-                break;
-            }
-            $lista = array_merge($lista, $mas);
-        }
-        $primera['data']['list'] = array_slice($lista, 0, $pageSize);
-        if (count($lista) < $tope) {
-            // Alguna pagina fallo: que no parezca un listado completo y fresco.
-            error_log('GoodWe: listado incompleto, ' . count($lista) . ' de ' . $tope . ' plantas');
-            $primera['_cache'] = array_merge(is_array($primera['_cache'] ?? null) ? $primera['_cache'] : [], ['obsoleto' => true, 'incompleto' => true]);
-        }
-        return $primera;
-    }
-
-    //LLamada a una pagina de plantas en postman corresponde a la llamada POST Todas plantas
-    private function paginaPlantas($page, $pageSize)
-    {
-        $data = [
-            "key" => "",
-            "orderby" => "",
-            "powerstation_type" => "",
-            "powerstation_status" => "",
-            "page_index" => $page,
-            "page_size" => $pageSize,
-            "adcode" => "",
-            "org_id" => "",
-            "condition" => ""
-        ];
-
         try {
-            return json_decode($this->peticionConSesion(
-                'POST', GoodWe::$url . 'api/PowerStationMonitor/QueryPowerStationMonitor', $data
-            ), true);
+            $porPagina = min(GoodWeSemsPlus::POR_PAGINA_LISTADO, max(1, (int) $pageSize));
+            $primera = $this->peticionSemsPlus('POST', GoodWeSemsPlus::RUTA_LISTADO, ['current' => max(1, (int) $page), 'size' => $porPagina]);
+            $total = (int) ($primera['data']['total'] ?? 0);
+            $filas = $primera['data']['dataList'] ?? [];
+            $tope = min($total, (int) $pageSize);
+            if ((int) $page === 1) {
+                for ($pagina = 2; count($filas) < $tope && $pagina <= 100; $pagina++) {
+                    $mas = $this->peticionSemsPlus('POST', GoodWeSemsPlus::RUTA_LISTADO, ['current' => $pagina, 'size' => $porPagina])['data']['dataList'] ?? [];
+                    if (!$mas) {
+                        break;
+                    }
+                    $filas = array_merge($filas, $mas);
+                }
+            }
+            $respuesta = [
+                'hasError' => false, 'code' => 0, 'msg' => 'success',
+                'data' => ['record' => $total, 'list' => array_map([GoodWeSemsPlus::class, 'plantaComoListado'], array_slice($filas, 0, (int) $pageSize))],
+            ];
+            if (isset($primera['_cache'])) {
+                $respuesta['_cache'] = $primera['_cache'];
+            }
+            if ((int) $page === 1 && count($filas) < $tope) {
+                // Alguna pagina fallo: que no parezca un listado completo y fresco.
+                error_log('GoodWe: listado incompleto, ' . count($filas) . ' de ' . $tope . ' plantas');
+                $respuesta['_cache'] = array_merge(is_array($respuesta['_cache'] ?? null) ? $respuesta['_cache'] : [], ['obsoleto' => true, 'incompleto' => true]);
+            }
+            return $respuesta;
         } catch (Exception $e) {
             return ['error' => $e->getMessage()];
         }
     }
 
-    //LLamada a todas las plantas en postman corresponde a la llamada POST GetPowerStationWariningInfoByMultiCondition
+    /**
+     * Alarmas de todo el parque del ultimo mes, desde SEMS+ y con la forma antigua.
+     *
+     * `$status`: 0 activas, 1 recuperadas; cualquier otro valor (3), todas, como
+     * hacia el portal antiguo. SEMS+ devuelve 20 por pagina: se encadenan paginas
+     * hasta reunir `$pageSize` filas a partir de la pagina `$pageIndex` antigua.
+     */
     public function GetPowerStationWariningInfoByMultiCondition($pageIndex = 1, $pageSize = 200, $status = 3)
     {
-        $fechaFin = date('m/d/Y') . ' 23:59:59';
-        $fechaInicio = date('m/d/Y', strtotime('-1 month +1 day')) . ' 00:00:00';
-
-        $data = [
-            "adcode" => "",
-            "township" => "",
-            "orgid" => "",
-            "stationid" => "",
-            "warninglevel" => 7,
-            "status" => $status,
-            "starttime" => $fechaInicio,
-            "endtime" => $fechaFin,
-            "page_size" => $pageSize,
-            "page_index" => $pageIndex,
-            "device_type" => [],
-            "fault_classification" => [],
-            "standard_faultLevel" => []
+        $hoy = new DateTimeImmutable('now', new DateTimeZone('Atlantic/Canary'));
+        $cuerpo = [
+            'startTime' => $hoy->modify('-1 month +1 day')->format('Y-m-d') . ' 00:00:00',
+            'endTime' => $hoy->format('Y-m-d') . ' 23:59:59',
         ];
+        if (in_array((int) $status, [0, 1], true)) {
+            $cuerpo['status'] = (int) $status;
+        }
 
         try {
-            return json_decode($this->peticionConSesion(
-                'POST', GoodWe::$url . 'api/SmartOperateMaintenance/GetPowerStationWariningInfoByMultiCondition', $data
-            ), true);
+            $porPagina = GoodWeSemsPlus::POR_PAGINA_ALARMAS;
+            $quiero = max(1, (int) $pageSize);
+            $desde = (max(1, (int) $pageIndex) - 1) * $quiero;
+            $pagina = intdiv($desde, $porPagina) + 1;
+            $saltar = $desde % $porPagina;
+            $filas = [];
+            $total = 0;
+            $meta = null;
+            for ($vueltas = 0; count($filas) < $saltar + $quiero && $vueltas < 50; $vueltas++, $pagina++) {
+                $r = $this->peticionSemsPlus('POST', GoodWeSemsPlus::RUTA_ALARMAS, $cuerpo + ['current' => $pagina, 'size' => $porPagina], 'sems-alarm');
+                $meta = $meta ?? ($r['_cache'] ?? null);
+                $total = (int) ($r['data']['total'] ?? 0);
+                $mas = $r['data']['dataList'] ?? [];
+                $filas = array_merge($filas, $mas);
+                if (count($mas) < $porPagina) {
+                    break;
+                }
+            }
+            $respuesta = [
+                'hasError' => false, 'code' => 0, 'msg' => 'success',
+                'data' => ['record' => $total, 'list' => array_map([GoodWeSemsPlus::class, 'alarmaComoAntigua'], array_slice($filas, $saltar, $quiero))],
+            ];
+            if ($meta !== null) {
+                $respuesta['_cache'] = $meta;
+            }
+            return $respuesta;
         } catch (Exception $e) {
             return ['error' => $e->getMessage()];
         }
     }
 
-    //LLamada a los detalles e la planta en postman corresponde con la llamada POST GetPlantDetailByPowerstation
+    /**
+     * Detalle de la planta (JSON), desde SEMS+ y con la forma de GetPlantDetailByPowerstationId.
+     *
+     * El `kpi` se completa con la fila del listado (cacheado) y la produccion del mes.
+     */
     public function GetPlantDetailByPowerstationId($powerStationId)
     {
+        $planta = (string) $powerStationId;
         try {
-            // El controlador anterior espera el JSON crudo en este endpoint.
-            return $this->peticionConSesion(
-                'GET', GoodWe::$url . 'api/v3/PowerStation/GetPlantDetailByPowerstationId',
-                ['powerStationId' => $powerStationId], true
-            );
+            $fila = null;
+            foreach (($this->GetAllPlants()['data']['list'] ?? []) as $p) {
+                if ($p['powerstation_id'] === $planta) {
+                    $fila = $p;
+                    break;
+                }
+            }
+            $detalle = $this->detalleSemsPlus($planta, $fila['location'] ?? null);
+
+            $mes = null;
+            try {
+                $hoy = new DateTimeImmutable('now', new DateTimeZone('Atlantic/Canary'));
+                $estadisticas = $this->peticionSemsPlus('POST', GoodWeSemsPlus::RUTA_ESTADISTICAS, [
+                    'stationId' => $planta,
+                    'isReport' => false,
+                    'items' => GoodWeSemsPlus::ITEMS_ESTADISTICAS,
+                    'dimension' => 'month',
+                    'startTime' => $hoy->format('Y-m-01') . ' 00:00:00',
+                    'endTime' => $hoy->format('Y-m-t') . ' 23:59:59',
+                ]);
+                if (is_numeric($estadisticas['data']['production'] ?? null)) {
+                    $mes = round((float) $estadisticas['data']['production'], 2);
+                }
+            } catch (Exception $e) {
+                error_log('GoodWe: produccion del mes no disponible para ' . $planta . ': ' . $e->getMessage());
+            }
+
+            $respuesta = [
+                'hasError' => false, 'code' => 0, 'msg' => 'success',
+                'data' => GoodWeSemsPlus::detalleComoAntiguo($planta, $detalle['data'] ?? [], $fila, $mes),
+            ];
+            if (isset($detalle['_cache'])) {
+                $respuesta['_cache'] = $detalle['_cache'];
+            }
+            // El controlador espera el JSON, no el array.
+            return json_encode($respuesta, JSON_THROW_ON_ERROR);
         } catch (Exception $e) {
-            return ['error' => $e->getMessage()];
+            return json_encode(['error' => $e->getMessage()]);
         }
     }
 
-    //LLamada a los detalles e la planta en postman corresponde con la llamada POST GetInverterAllPoint
+    /**
+     * Detalle de SEMS+ (cacheado). De paso guarda la posicion exacta de la planta
+     * para el mapa: SEMS+ solo da coordenadas aqui, y adivinarlas por la calle ponia
+     * alguna fuera de Canarias. Se guarda bajo la direccion del detalle Y la del
+     * listado (`$direccionListado`): en 12 de 91 plantas SEMS+ no las escribe igual,
+     * y el mapa busca por la del listado.
+     */
+    public function detalleSemsPlus(string $planta, ?string $direccionListado = null): array
+    {
+        $detalle = $this->peticionSemsPlus('GET', 'stations/' . rawurlencode($planta));
+        $dir = $detalle['data']['addressInfo'] ?? [];
+        if (is_numeric($dir['latitude'] ?? null) && is_numeric($dir['longitude'] ?? null)) {
+            $direcciones = array_unique(array_filter([(string) ($dir['googleAddress'] ?? ''), (string) $direccionListado], fn($d) => trim($d) !== ''));
+            try {
+                $geo = new GeocodificadorService();
+                foreach ($direcciones as $direccion) {
+                    $geo->fijar($direccion, (float) $dir['latitude'], (float) $dir['longitude']);
+                }
+            } catch (Throwable $e) {
+                error_log('GoodWe: no se pudo guardar la posicion de ' . $planta . ': ' . $e->getMessage());
+            }
+        }
+        return $detalle;
+    }
+
+    /** Equipos de la planta, desde SEMS+, en `data.inverterPoints` como GetInverterAllPoint. */
     public function GetInverterAllPoint($powerStationId)
     {
         try {
-            return json_decode($this->peticionConSesion(
-                'POST', GoodWe::$url . 'api/v3/PowerStation/GetInverterAllPoint',
-                ['PowerStationId' => $powerStationId]
-            ), true);
+            $r = $this->peticionSemsPlus('POST', GoodWeSemsPlus::RUTA_EQUIPOS, ['stationId' => (string) $powerStationId, 'current' => 1, 'size' => 99]);
+            $equipos = array_map([GoodWeSemsPlus::class, 'equipoConEstado'], $r['data']['dataList'] ?? []);
+            $respuesta = ['hasError' => false, 'code' => 0, 'msg' => 'success', 'data' => ['inverterPoints' => $equipos]];
+            if (isset($r['_cache'])) {
+                $respuesta['_cache'] = $r['_cache'];
+            }
+            return $respuesta;
         } catch (Exception $e) {
             return ['error' => $e->getMessage()];
         }

@@ -74,14 +74,19 @@ class GoodWeSesionTest extends TestCase
 
     public function testReutilizaLaSesionPersistidaInclusoEnOtroProceso(): void
     {
-        $this->http->respuestas = [['hasError' => false, 'data' => $this->cabecera()]];
+        $this->http->respuestas = [['code' => '00000', 'data' => $this->cabecera()]];
         $primera = $this->servicio()->obtener();
         $segunda = $this->servicio()->obtener();
         $this->assertSame($this->cabecera(), $primera);
         $this->assertSame($primera, $segunda);
         $this->assertCount(1, $this->http->peticiones);
         $this->assertSame(1, $this->almacen->escrituras);
-        $this->assertSame(['account' => 'cuenta@example.invalid', 'pwd' => 'password-prueba'], json_decode($this->http->peticiones[0]['data'], true));
+        $login = $this->http->peticiones[0];
+        $this->assertSame(GoodWeSesionService::URL_LOGIN, $login['url']);
+        // Como la web de SEMS+: MD5 en Base64, nunca la contraseña en claro.
+        $this->assertSame(['account' => 'cuenta@example.invalid', 'pwd' => base64_encode(md5('password-prueba')),
+            'agreement' => 1, 'isLocal' => false, 'isChinese' => false], json_decode($login['data'], true));
+        $this->assertStringNotContainsString('password-prueba', $login['data']);
     }
 
     public function testLaFechaDeEmisionNoSeInterpretaComoCaducidad(): void
@@ -95,7 +100,7 @@ class GoodWeSesionTest extends TestCase
     public function testElTokenRechazadoSeSustituyeEnElAlmacen(): void
     {
         $this->almacen->sesion = $this->cabecera('viejo');
-        $this->http->respuestas = [['hasError' => false, 'data' => $this->cabecera('nuevo')]];
+        $this->http->respuestas = [['code' => '00000', 'data' => $this->cabecera('nuevo')]];
         $this->assertSame('nuevo', $this->servicio()->renovar('viejo')['token']);
         $this->assertSame('nuevo', $this->almacen->sesion['token']);
         $this->assertSame(1, $this->almacen->liberaciones);
@@ -139,10 +144,11 @@ class GoodWeSesionTest extends TestCase
     public static function loginsInvalidos(): array
     {
         return [
-            'credenciales rechazadas' => [['hasError' => true, 'data' => []]],
-            'token vacio' => [['hasError' => false, 'data' => ['uid' => 'uid', 'timestamp' => 1000, 'token' => '']]],
-            'sin uid' => [['hasError' => false, 'data' => ['timestamp' => 1000, 'token' => 'token']]],
-            'sin timestamp' => [['hasError' => false, 'data' => ['uid' => 'uid', 'token' => 'token']]],
+            'credenciales rechazadas' => [['code' => 'C0101', 'translationCode' => 'account_or_pwd_error', 'data' => null]],
+            'doble factor' => [['code' => '00000', 'data' => ['mfaRequired' => true, 'mfaTicket' => 't']]],
+            'token vacio' => [['code' => '00000', 'data' => ['uid' => 'uid', 'timestamp' => 1000, 'token' => '']]],
+            'sin uid' => [['code' => '00000', 'data' => ['timestamp' => 1000, 'token' => 'token']]],
+            'sin timestamp' => [['code' => '00000', 'data' => ['uid' => 'uid', 'token' => 'token']]],
             'no JSON' => ['<html>Error</html>'],
             'fallo de red' => [new RuntimeException('Fallo de transporte simulado')],
         ];
@@ -153,7 +159,7 @@ class GoodWeSesionTest extends TestCase
         $vieja = $this->cabecera('viejo');
         $this->almacen->sesion = $vieja;
         $this->almacen->fallarGuardado = true;
-        $this->http->respuestas = [['hasError' => false, 'data' => $this->cabecera('nuevo')]];
+        $this->http->respuestas = [['code' => '00000', 'data' => $this->cabecera('nuevo')]];
         try {
             $this->servicio()->renovar('viejo');
             $this->fail('Debe fallar si la persistencia falla');
@@ -179,21 +185,22 @@ class GoodWeSesionTest extends TestCase
     }
 
     #[DataProvider('endpoints')]
-    public function testTodosLosEndpointsRenuevanYReintentanUnaVez(string $metodo, array $args, bool $plus): void
+    public function testTodosLosEndpointsRenuevanYReintentanUnaVez(string $metodo, array $args, int $extra = 0): void
     {
         $anteriorUrl = GoodWe::$url;
         GoodWe::$url = 'https://goodwe.invalid/';
         try {
             $this->almacen->sesion = $this->cabecera('viejo');
-            $this->http->respuestas = [
-                ['code' => $plus ? 'C0602' : '100002'],
-                ['hasError' => false, 'data' => $this->cabecera('nuevo')],
-                ['code' => $plus ? '00000' : 0, 'data' => ['powerflow' => ['pv' => '1W'], 'record' => 1, 'list' => [['id' => 'planta']], 'dataList' => []]],
-            ];
+            $ok = ['code' => '00000', 'data' => ['pSystem' => 1, 'total' => 0, 'dataList' => []]];
+            $this->http->respuestas = array_merge([
+                ['code' => 'C0602'],
+                ['code' => '00000', 'data' => $this->cabecera('nuevo')],
+                $ok,
+            ], array_fill(0, $extra, $ok));
             $resultado = $this->api()->$metodo(...$args);
             $this->assertNotEmpty($resultado);
             $this->assertArrayNotHasKey('error', is_array($resultado) ? $resultado : json_decode($resultado, true));
-            $this->assertCount(3, $this->http->peticiones);
+            $this->assertCount(3 + $extra, $this->http->peticiones);
             $this->assertSame($this->cabecera('viejo'), $this->tokenDePeticion(0));
             $this->assertSame($this->cabecera('nuevo'), $this->tokenDePeticion(2));
             $this->assertSame('nuevo', $this->almacen->sesion['token']);
@@ -202,21 +209,23 @@ class GoodWeSesionTest extends TestCase
 
     public static function endpoints(): array
     {
+        // Todo va ya a SEMS+ (C0602 = sesion rechazada). El detalle pide despues
+        // el listado y la produccion del mes: dos peticiones mas, ya con el token nuevo.
         return [
-            'flujo SEMS' => ['getPlantPowerRealtime', ['planta'], false],
-            'listado' => ['GetAllPlants', [], false],
-            'alarmas' => ['GetPowerStationWariningInfoByMultiCondition', [], false],
-            'detalle' => ['GetPlantDetailByPowerstationId', ['planta'], false],
-            'equipos' => ['GetInverterAllPoint', ['planta'], false],
-            'curva SEMS+' => ['GetChartByPlant', [['id' => 'planta', 'full_script' => true]], true],
-            'energia SEMS+' => ['GetChartByPlant', [['id' => 'planta', 'range' => 2]], true],
+            'flujo' => ['getPlantPowerRealtime', ['planta']],
+            'listado' => ['GetAllPlants', []],
+            'alarmas' => ['GetPowerStationWariningInfoByMultiCondition', []],
+            'detalle' => ['GetPlantDetailByPowerstationId', ['planta'], 2],
+            'equipos' => ['GetInverterAllPoint', ['planta']],
+            'curva' => ['GetChartByPlant', [['id' => 'planta', 'full_script' => true]]],
+            'energia' => ['GetChartByPlant', [['id' => 'planta', 'range' => 2]]],
         ];
     }
 
     public function testElSegundoRechazoNoEntraEnUnBucle(): void
     {
         $this->almacen->sesion = $this->cabecera('viejo');
-        $this->http->respuestas = [['code' => 'C0602'], ['hasError' => false, 'data' => $this->cabecera('nuevo')], ['code' => 'C0602']];
+        $this->http->respuestas = [['code' => 'C0602'], ['code' => '00000', 'data' => $this->cabecera('nuevo')], ['code' => 'C0602']];
         $respuesta = $this->api()->GetChartByPlant(['id' => 'planta', 'full_script' => true]);
         $this->assertArrayHasKey('error', $respuesta);
         $this->assertCount(3, $this->http->peticiones);
@@ -251,7 +260,7 @@ class GoodWeSesionTest extends TestCase
     {
         $this->almacen->sesion = ['uid' => 'u', 'timestamp' => 1, 'token' => 'viejo', 'client' => 'ios', 'version' => 'v2.1.0', 'language' => 'en'];
         $this->almacen->edad = GoodWeSesionService::ENFRIAMIENTO_SEG;
-        $this->http->respuestas[] = ['hasError' => false, 'data' => ['uid' => 'u', 'timestamp' => 2, 'token' => 'nuevo']];
+        $this->http->respuestas[] = ['code' => '00000', 'data' => ['uid' => 'u', 'timestamp' => 2, 'token' => 'nuevo']];
         $this->assertSame('nuevo', $this->servicio()->renovar('viejo')['token']);
     }
 }

@@ -11,11 +11,14 @@ class GoodWeCachePolitica
             $ttl = 60;
         } elseif (str_ends_with($ruta, '/getplantdetailbypowerstationid')) {
             $ttl = 120;
-        } elseif (str_ends_with($ruta, '/getpowerstationwarininginfobymulticondition')) {
+        } elseif (preg_match('#/stations/(?!flow$|statistics$|simple-query$|page$)[^/]+$#', $ruta)) {
+            // Detalle de SEMS+: datos fijos de la planta (direccion, potencia instalada).
+            $ttl = 3600;
+        } elseif (str_ends_with($ruta, '/getpowerstationwarininginfobymulticondition') || str_ends_with($ruta, '/v2/alarm/page')) {
             $ttl = 120;
-        } elseif (str_ends_with($ruta, '/querypowerstationmonitor')) {
+        } elseif (str_ends_with($ruta, '/querypowerstationmonitor') || str_ends_with($ruta, '/portal/stations/page')) {
             $ttl = 600;
-        } elseif (str_ends_with($ruta, '/getinverterallpoint')) {
+        } elseif (str_ends_with($ruta, '/getinverterallpoint') || str_ends_with($ruta, '/web/device/station/page')) {
             $ttl = 1800;
         } elseif (str_ends_with($ruta, '/statisticsandprev2') || str_ends_with($ruta, '/stations/statistics')) {
             $hoy = $hoy ?? (new DateTimeImmutable('now', new DateTimeZone('Atlantic/Canary')))->format('Y-m-d');

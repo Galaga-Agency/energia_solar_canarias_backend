@@ -31,6 +31,13 @@ MENOR cuando se añade algo, PARCHE cuando se arregla algo. Cómo publicar una v
 - Historial purgado (JWT antiguo de SolarWeb, volcados `prueba.json` con datos de clientes).
 
 ### Arreglado
+- **GoodWe pasa entero a SEMS+.** El 22/10/2026 GoodWe cerró el login del portal antiguo
+  ("Email or password error" con la contraseña buena) y dejó sus datos vacíos: GoodWe se
+  quedó sin plantas en producción. Login, listado, detalle, equipos, alarmas y flujo van ya
+  a SEMS+ y se traducen a la forma de siempre, sin cambios en el frontend. Los equipos
+  llevan el estado en palabras y el mapa usa la posición exacta de cada planta
+  (`app/cron/goodwe_coordenadas.php` las rellena de una vez). Un login rechazado deja rastro
+  en el log.
 - **Sungrow:** tiempo real y gráficas suman todos los inversores (antes solo el primero); la
   vista diaria cubre el día entero (se cortaba a las 12:00).
 - **Victron:** la red del flujo se lee de `g1–g3`/`from_to_grid` (se pintaba el consumo);
