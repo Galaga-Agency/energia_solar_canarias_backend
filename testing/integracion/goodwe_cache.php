@@ -1,7 +1,7 @@
 <?php
 /**
  * Cache + autorizacion con MySQL y HTTP reales, sin consultar GoodWe.
- * Ejecutar en el contenedor local con las cuatro GOODWE_* de prueba indicadas
+ * Ejecutar en el contenedor local con las cinco GOODWE_* de prueba indicadas
  * en documentacion/goodwe.md. Arranca un servidor PHP temporal aislado del frontend.
  */
 require_once __DIR__ . '/../../app/services/GoodWeService.php';
@@ -10,6 +10,8 @@ date_default_timezone_set('Atlantic/Canary');
 if (!ZohoService::desactivado()
     || getenv('GOODWE_URL') !== 'http://127.0.0.1:9/'
     || getenv('GOODWE_PLUS_URL') !== 'http://127.0.0.1:9/sems'
+    // Sin esta, un login inesperado iria al gateway real de SEMS+.
+    || getenv('GOODWE_LOGIN_URL') !== 'http://127.0.0.1:9/login'
     || getenv('GOODWE_ACCOUNT') !== 'goodwe-cache-test@example.invalid'
     || getenv('GOODWE_PASSWORD') !== 'solo-pruebas') {
     throw new RuntimeException('Se requieren el stack local y las credenciales ficticias de la prueba');
@@ -107,18 +109,28 @@ try {
     $tokens = array_map(fn($uid) => (new SesionWebService())->crear($uid)['publico']['tokenIdentificador'], [$creados[0], $creados[1]]);
     $fecha = date('Y-m-d');
     foreach ([$plantaA, $plantaB] as $planta) {
-        sembrarCache(GoodWe::$url . 'api/v2/PowerStation/GetPowerflow', ['PowerStationId' => $planta], ['code' => 0, 'data' => ['id' => $planta, 'powerflow' => ['pv' => '1000W']]]);
-        sembrarCache(GoodWe::$url . 'api/v3/PowerStation/GetInverterAllPoint', ['PowerStationId' => $planta], ['code' => 0, 'data' => ['id' => $planta, 'devices' => []]]);
-        sembrarCache(GoodWe::$url . 'api/v3/PowerStation/GetPlantDetailByPowerstationId', ['powerStationId' => $planta], ['code' => 0, 'data' => ['id' => $planta, 'info' => ['status' => 1]]], 'GET');
+        // Todo es SEMS+ desde el cierre del portal antiguo (22/10/2026).
+        $sems = 'http://127.0.0.1:9/sems/';
+        sembrarCache($sems . GoodWeSemsPlus::RUTA_FLUJO . '?stationId=' . rawurlencode($planta), [], ['code' => '00000', 'data' => ['pSystem' => 1.0]], 'GET');
+        sembrarCache($sems . GoodWeSemsPlus::RUTA_EQUIPOS, ['stationId' => $planta, 'current' => 1, 'size' => 99],
+            ['code' => '00000', 'data' => ['dataList' => [['sn' => 'SN-PRUEBA', 'stationId' => $planta, 'status' => 5]]]]);
+        sembrarCache($sems . 'stations/' . rawurlencode($planta), [], ['code' => '00000', 'data' => ['baseInfo' => ['name' => 'Prueba'], 'addressInfo' => []]], 'GET');
+        $hoyCanarias = new DateTimeImmutable('now', new DateTimeZone('Atlantic/Canary'));
+        sembrarCache($sems . GoodWeSemsPlus::RUTA_ESTADISTICAS, ['stationId' => $planta, 'isReport' => false, 'items' => GoodWeSemsPlus::ITEMS_ESTADISTICAS,
+            'dimension' => 'month', 'startTime' => $hoyCanarias->format('Y-m-01') . ' 00:00:00', 'endTime' => $hoyCanarias->format('Y-m-t') . ' 23:59:59'],
+            ['code' => '00000', 'data' => ['production' => 10.5]]);
         sembrarCache('http://127.0.0.1:9/sems/' . GoodWeSemsPlus::RUTA_CURVA, GoodWeSemsPlus::cuerpoCurva($planta, $fecha), [
             'code' => '00000', 'data' => ['dataList' => [['item' => 'pSystem', 'powerData' => [['tp' => $fecha . ' 12:00:00', 'power' => 1.2]]]]],
         ]);
     }
-    $alarmasDatos = ['adcode' => '', 'township' => '', 'orgid' => '', 'stationid' => '', 'warninglevel' => 7, 'status' => '0',
-        'starttime' => date('m/d/Y', strtotime('-1 month +1 day')) . ' 00:00:00', 'endtime' => date('m/d/Y') . ' 23:59:59',
-        'page_size' => '37', 'page_index' => '97', 'device_type' => [], 'fault_classification' => [], 'standard_faultLevel' => []];
-    sembrarCache(GoodWe::$url . 'api/SmartOperateMaintenance/GetPowerStationWariningInfoByMultiCondition', $alarmasDatos,
-        ['code' => 0, 'data' => ['record' => 999, 'allStationCount' => 999, 'list' => array_map(fn($id) => ['stationId' => $id], [$plantaA, $plantaB, $otraMarca])]]);
+    // El listado del parque (lo usa el detalle) y las alarmas, tambien de SEMS+.
+    sembrarCache('http://127.0.0.1:9/sems/' . GoodWeSemsPlus::RUTA_LISTADO, ['current' => 1, 'size' => 100],
+        ['code' => '00000', 'data' => ['total' => 2, 'dataList' => array_map(fn($id) => ['id' => $id, 'name' => 'P', 'status' => 1], [$plantaA, $plantaB])]]);
+    $hoyCanarias = new DateTimeImmutable('now', new DateTimeZone('Atlantic/Canary'));
+    $alarmasDatos = ['startTime' => $hoyCanarias->modify('-1 month +1 day')->format('Y-m-d') . ' 00:00:00',
+        'endTime' => $hoyCanarias->format('Y-m-d') . ' 23:59:59', 'status' => 0, 'current' => 1, 'size' => GoodWeSemsPlus::POR_PAGINA_ALARMAS];
+    sembrarCache('http://127.0.0.1:9/sems/' . GoodWeSemsPlus::RUTA_ALARMAS, $alarmasDatos,
+        ['code' => '00000', 'data' => ['total' => 999, 'dataList' => array_map(fn($id) => ['stationId' => $id], [$plantaA, $plantaB, $otraMarca])]]);
 
     $pipes = [];
     $servidor = proc_open([PHP_BINARY, '-S', '127.0.0.1:18088', __DIR__ . '/../../app/routers/rutas.php'],
@@ -143,15 +155,16 @@ try {
             [$http, $r, $raw] = solicitarCache(sprintf($ruta, $ajena), $token, $body);
             comprobarCache(in_array($http, [403, 404], true) && !str_contains($raw, $ajena), 'cache caliente ajena denegada en ' . $ruta);
         }
-        [$http, $r, $raw] = solicitarCache('/plant/alert?proveedor=goodwe&pageIndex=97&pageSize=37&status=0', $token);
-        comprobarCache($http === 200 && ($r['data']['data'] ?? []) === ['list' => [['stationId' => $propia]], 'record' => 1], 'alarmas y recuentos limitados a plantas GoodWe propias');
+        [$http, $r, $raw] = solicitarCache('/plant/alert?proveedor=goodwe&pageIndex=1&pageSize=37&status=0', $token);
+        $alarmas = $r['data']['data'] ?? [];
+        comprobarCache($http === 200 && array_column($alarmas['list'] ?? [], 'stationId') === [$propia] && ($alarmas['record'] ?? null) === 1, 'alarmas y recuentos limitados a plantas GoodWe propias');
     }
     $db->query('DELETE FROM plantas_asociadas WHERE usuario_id = ' . (int) $creados[0] . ' AND proveedor_id = ' . $goodwe);
     foreach (['/plant/power/realtime/%s?proveedor=goodwe', '/plant/inventario/%s?proveedor=goodwe', '/plants/details/%s?proveedor=goodwe'] as $ruta) {
         [$http, $r, $raw] = solicitarCache(sprintf($ruta, $plantaA), $tokens[0]);
         comprobarCache(in_array($http, [403, 404], true) && !str_contains($raw, $plantaA), 'retirar acceso bloquea inmediatamente cache existente');
     }
-    [$http, $r] = solicitarCache('/plant/alert?proveedor=goodwe&pageIndex=97&pageSize=37&status=0', $tokens[0]);
+    [$http, $r] = solicitarCache('/plant/alert?proveedor=goodwe&pageIndex=1&pageSize=37&status=0', $tokens[0]);
     comprobarCache($http === 200 && $r['data']['data'] === ['list' => [], 'record' => 0], 'retirar acceso se refleja tambien en alarmas cacheadas');
     [$http] = solicitarCache('/plant/power/realtime/' . $plantaB . '?proveedor=goodwe', null);
     comprobarCache($http === 403, 'sin sesion no se sirve la cache caliente');

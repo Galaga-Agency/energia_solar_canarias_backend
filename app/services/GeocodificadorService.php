@@ -77,6 +77,23 @@ class GeocodificadorService
     }
 
     /**
+     * Guarda la posicion EXACTA que da el propio proveedor para una direccion.
+     *
+     * GoodWe SEMS+ no da coordenadas en el listado, solo en el detalle de cada
+     * planta. Guardarlas aqui, bajo la misma direccion que trae el listado, hace
+     * que el mapa use la posicion real en vez de adivinarla por la calle (algunas
+     * caian fuera de Canarias). Sustituye lo que hubiera de Nominatim o Google.
+     */
+    public function fijar(string $direccion, float $lat, float $lng): bool
+    {
+        $normalizada = $this->normalizar($direccion);
+        if (mb_strlen($normalizada) < 5 || ($lat == 0.0 && $lng == 0.0)) { return false; }
+        $coordenadas = ['lat' => $lat, 'lng' => $lng];
+        $this->memoria[$normalizada] = $coordenadas;
+        return $this->guardarCache(hash('sha256', $normalizada), $direccion, $coordenadas, 'proveedor');
+    }
+
+    /**
      * Coordenadas de una direccion, o null si no se pueden obtener.
      *
      * @return array{lat: float, lng: float}|null

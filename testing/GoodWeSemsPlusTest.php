@@ -156,4 +156,84 @@ class GoodWeSemsPlusTest extends TestCase
         // Planta desconectada: SEMS+ contesta solo con pAc = 0.
         $this->assertNull(GoodWeSemsPlus::flujoComoPowerflow(['data' => ['status' => '0', 'pAc' => 0, 'flows' => []]]));
     }
+
+    /* ── Listado, alarmas y detalle (portal antiguo cerrado el 22/10/2026) ── */
+
+    #[DataProvider('estados')]
+    public function testElEstadoDeSemsPlusSeTraduceAlCodigoAntiguo(int $semsPlus, int $antiguo): void
+    {
+        $this->assertSame($antiguo, GoodWeSemsPlus::estadoAntiguo($semsPlus));
+    }
+
+    public static function estados(): array
+    {
+        return [
+            'desconectada' => [0, -1],
+            'normal' => [1, 1],
+            'averia' => [2, 2],
+            'en espera' => [3, 0],
+            'en construccion' => [11, 0],
+            'desconocido' => [99, -1],
+        ];
+    }
+
+    public function testLaFilaDelListadoTieneLaFormaAntiguaYLaPotenciaEnVatios(): void
+    {
+        $fila = GoodWeSemsPlus::plantaComoListado([
+            'id' => self::PLANTA, 'name' => 'Planta', 'status' => 0, 'googleAddress' => 'Calle 1, Telde',
+            'installedPower' => 9.9, 'pSystem' => 2.707, 'productionToday' => 12.5, 'productionTotal' => 4321.0,
+            'powerStationTypeWeb' => 2,
+        ]);
+        $this->assertSame(self::PLANTA, $fila['powerstation_id']);
+        $this->assertSame('Planta', $fila['stationname']);
+        $this->assertSame('Calle 1, Telde', $fila['location']);
+        $this->assertSame(9.9, $fila['capacity']);
+        // Desconectada pero generando: -1 con pac > 0, lo que GoodWeEstado marca como parcial.
+        $this->assertSame(-1, $fila['status']);
+        $this->assertSame(2707.0, $fila['pac']);
+        $this->assertSame(12.5, $fila['eday']);
+        $this->assertSame(4321.0, $fila['etotal']);
+        $this->assertNull($fila['emonth']);
+        $this->assertSame('', $fila['latitude'], 'sin coordenadas: se geocodifica la direccion');
+    }
+
+    public function testLaAlarmaLlevaFechasDeTextoEnHoraDeCanariasYLaGravedadEstandar(): void
+    {
+        $alarma = GoodWeSemsPlus::alarmaComoAntigua([
+            'warningid' => 'w1', 'stationId' => self::PLANTA, 'status' => 1,
+            'happentime' => '1792677950000', 'recoverytime' => '1792678022804',
+            'alarmLevel' => 'Total_FaultLevel_alarm', 'warning_code' => 'E-G3-0-12',
+        ]);
+        // 14:05:50 UTC = 15:05:50 en Canarias (horario de verano), el texto que leia el frontend.
+        $this->assertSame('10/22/2026 15:05:50', $alarma['happentime']);
+        $this->assertSame('10/22/2026 15:07:02', $alarma['recoverytime']);
+        $this->assertSame('Total_FaultLevel_alarm', $alarma['standard_level']);
+        $this->assertSame(self::PLANTA, $alarma['stationid']);
+        $this->assertSame('E-G3-0-12', $alarma['warning_code'], 'el resto de campos se conserva');
+        $this->assertSame('', GoodWeSemsPlus::alarmaComoAntigua(['recoverytime' => ''])['recoverytime']);
+    }
+
+    public function testElEstadoDelEquipoVaEnPalabrasQueEntiendeElFrontend(): void
+    {
+        $this->assertSame('working', GoodWeSemsPlus::equipoConEstado(['deviceType' => 'INVERTER', 'status' => 5])['status']);
+        $this->assertSame('online', GoodWeSemsPlus::equipoConEstado(['deviceType' => 'SMART_METER', 'status' => 1])['status']);
+        $this->assertSame('offline', GoodWeSemsPlus::equipoConEstado(['status' => 0])['status']);
+        $desconocido = GoodWeSemsPlus::equipoConEstado(['status' => 42]);
+        $this->assertSame(42, $desconocido['status'], 'un codigo nuevo no se inventa');
+        $this->assertSame(42, $desconocido['statusSemsPlus']);
+    }
+
+    public function testElDetalleRellenaElKpiQueLeeElFrontend(): void
+    {
+        $datos = GoodWeSemsPlus::detalleComoAntiguo(self::PLANTA, [
+            'baseInfo' => ['name' => 'Planta', 'installedPower' => 9.9],
+            'addressInfo' => ['address' => 'Calle 1', 'latitude' => 28.1, 'longitude' => -15.4],
+        ], ['status' => 1, 'pac' => 1500.0, 'eday' => 12.5, 'etotal' => 4321.0], 310.4);
+        $this->assertSame(310.4, $datos['kpi']['month_generation']);
+        $this->assertSame(1500.0, $datos['kpi']['pac']);
+        $this->assertSame('EUR', $datos['kpi']['currency']);
+        $this->assertNull($datos['kpi']['total_income'], 'los ingresos los calcula el backend con sus tarifas');
+        $this->assertSame(28.1, $datos['info']['latitude']);
+        $this->assertSame('Calle 1', $datos['info']['address']);
+    }
 }

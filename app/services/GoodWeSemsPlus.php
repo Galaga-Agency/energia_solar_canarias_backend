@@ -9,13 +9,18 @@
  * (GetChartByPlant, GetPlantPowerChart) devuelven `lines: null` para todas las
  * plantas, incluso con la planta produciendo. Comprobado en vivo el 2026-10-15.
  *
- * SEMS+ sirve esos datos desde eu-gateway.semsportal.com y acepta el mismo
- * token que da CrossLogin, en la cabecera `token`. Endpoints sacados del
- * inspector de red de eu-semsplus.goodwe.com:
+ * El 22/10/2026 GoodWe cerro tambien el login del portal antiguo y dejo de servir
+ * datos en el (listado, detalle, inventario y alarmas vacios). Todo sale ya de
+ * SEMS+ (eu-gateway.semsportal.com), con la sesion de su login (cabecera `token`).
+ * Endpoints sacados del codigo de semsplus.goodwe.com:
  *
  *   POST v1/hems/power/statisticsAndPreV2   potencia minuto a minuto (kW)
  *   POST stations/statistics                energia por dia, mes o año (kWh)
  *   GET  stations/flow                      flujo de energia en tiempo real (kW)
+ *   POST portal/stations/page               listado de plantas (max. 100 por pagina)
+ *   GET  stations/{id}                      detalle: direccion, coordenadas, potencia
+ *   POST web/device/station/page            equipos de una planta
+ *   POST v2/alarm/page (sems-alarm)         alarmas (max. 20 por pagina)
  *
  * Aqui solo se traduce: devuelve el MISMO formato que daba el portal antiguo
  * (`data.lines[]` con `xy`), de modo que el frontend y precioRealDelCliente()
@@ -35,6 +40,14 @@ class GoodWeSemsPlus
     const RUTA_CURVA = 'v1/hems/power/statisticsAndPreV2';
     const RUTA_ESTADISTICAS = 'stations/statistics';
     const RUTA_FLUJO = 'stations/flow';
+    const RUTA_LISTADO = 'portal/stations/page';
+    const RUTA_EQUIPOS = 'web/device/station/page';
+    /** En el servicio sems-alarm, no en sems-plant. */
+    const RUTA_ALARMAS = 'v2/alarm/page';
+
+    /** SEMS+ ignora tamaños mayores: devuelve como mucho esto por pagina. */
+    const POR_PAGINA_LISTADO = 100;
+    const POR_PAGINA_ALARMAS = 20;
 
     /** Series de la curva: item de SEMS+ => etiqueta. */
     const SERIES_CURVA = [
@@ -250,6 +263,132 @@ class GoodWeSemsPlus
             // Sin claves de bateria: con '0W' el diagrama pintaba una bateria
             // vacia en plantas que no tienen.
         ];
+    }
+
+    /**
+     * Estado de planta de SEMS+ => codigo del portal antiguo, que es el que entiende GoodWeEstado.
+     *
+     * SEMS+: 0 desconectada, 1 normal, 2 averia, 3 en espera, 11 en construccion.
+     * Antiguo: -1 desconectada, 0 en espera, 1 generando, 2 averia.
+     */
+    public static function estadoAntiguo($estado): int
+    {
+        switch ((int) $estado) {
+            case 1:
+                return 1;
+            case 2:
+                return 2;
+            case 3:
+            case 11:
+                // En espera o aun en construccion: no produce, pero no esta caida.
+                return 0;
+            default:
+                return -1;
+        }
+    }
+
+    /**
+     * Equipo de web/device/station/page con su estado en palabras, que es lo que entiende el frontend.
+     *
+     * Codigos deducidos comparando con el estado de su planta (22/10/2026): 0 en
+     * plantas desconectadas, 5 en inversores y baterias generando, 1 en contadores
+     * y dataloggers conectados. 2 y 3 siguen el estado de planta (averia, espera).
+     * Se conserva el codigo en `statusSemsPlus`.
+     */
+    public static function equipoConEstado(array $e): array
+    {
+        $palabras = [0 => 'offline', 1 => 'online', 2 => 'fault', 3 => 'standby', 5 => 'working'];
+        $codigo = $e['status'] ?? null;
+        return array_merge($e, [
+            'status' => is_numeric($codigo) && isset($palabras[(int) $codigo]) ? $palabras[(int) $codigo] : $codigo,
+            'statusSemsPlus' => $codigo,
+        ]);
+    }
+
+    /** Fila de portal/stations/page => fila de QueryPowerStationMonitor. */
+    public static function plantaComoListado(array $p): array
+    {
+        $n = function ($v) {
+            return is_numeric($v) ? (float) $v : 0;
+        };
+        return [
+            'powerstation_id' => (string) ($p['id'] ?? ''),
+            'stationname' => (string) ($p['name'] ?? ''),
+            'location' => (string) ($p['googleAddress'] ?? ''),
+            'capacity' => $n($p['installedPower'] ?? null),
+            'status' => self::estadoAntiguo($p['status'] ?? 0),
+            // SEMS+ da la potencia en kW; el antiguo la daba en W.
+            'pac' => round($n($p['pSystem'] ?? null) * 1000, 1),
+            'eday' => $n($p['productionToday'] ?? null),
+            'etotal' => $n($p['productionTotal'] ?? null),
+            // El listado de SEMS+ no trae la del mes.
+            'emonth' => null,
+            'powerstation_type' => (string) ($p['powerStationTypeWeb'] ?? ''),
+            // Tampoco coordenadas: ApiControladorService las saca de la direccion.
+            'latitude' => '',
+            'longitude' => '',
+        ];
+    }
+
+    /**
+     * Detalle de SEMS+ => `data` de GetPlantDetailByPowerstationId (`info` y `kpi`).
+     *
+     * El frontend solo lee `kpi`. Los ingresos de GoodWe no se rellenan: los de la
+     * app los calcula el backend con las tarifas de cada cliente (getRealIncomeStats).
+     */
+    public static function detalleComoAntiguo(string $planta, array $detalle, ?array $fila, ?float $produccionMes): array
+    {
+        $base = $detalle['baseInfo'] ?? [];
+        $dir = $detalle['addressInfo'] ?? [];
+        return [
+            'info' => [
+                'powerstation_id' => $planta,
+                'stationname' => (string) ($base['name'] ?? ''),
+                'address' => (string) (($dir['address'] ?? '') ?: ($dir['googleAddress'] ?? '')),
+                'capacity' => $base['installedPower'] ?? null,
+                'battery_capacity' => $base['batteryCapacity'] ?? null,
+                'turnon_time' => (string) ($base['turnOnTime'] ?? ''),
+                'latitude' => $dir['latitude'] ?? null,
+                'longitude' => $dir['longitude'] ?? null,
+                'time_zone' => (string) ($dir['timeZone'] ?? ''),
+                'status' => $fila['status'] ?? null,
+            ],
+            'kpi' => [
+                'month_generation' => $produccionMes,
+                'pac' => $fila['pac'] ?? null,
+                'power' => $fila['eday'] ?? null,
+                'total_power' => $fila['etotal'] ?? null,
+                'day_income' => null,
+                'total_income' => null,
+                'yield_rate' => null,
+                'currency' => 'EUR',
+            ],
+        ];
+    }
+
+    /**
+     * Fila de v2/alarm/page => fila de GetPowerStationWariningInfoByMultiCondition.
+     *
+     * SEMS+ ya usa los nombres antiguos (warningid, stationname, devicesn...), pero
+     * da las fechas en milisegundos y la gravedad en `alarmLevel`. El frontend lee
+     * `happentime` como texto "MM/DD/YYYY HH:mm:ss" (hora local) y `standard_level`.
+     */
+    public static function alarmaComoAntigua(array $a): array
+    {
+        $fecha = function ($ms) {
+            if (!is_numeric($ms) || (float) $ms <= 0) {
+                return '';
+            }
+            return (new DateTimeImmutable('@' . intdiv((int) $ms, 1000)))
+                ->setTimezone(new DateTimeZone('Atlantic/Canary'))
+                ->format('m/d/Y H:i:s');
+        };
+        return array_merge($a, [
+            'happentime' => $fecha($a['happentime'] ?? null),
+            'recoverytime' => $fecha($a['recoverytime'] ?? null),
+            'standard_level' => (string) ($a['alarmLevel'] ?? ''),
+            'stationid' => (string) ($a['stationId'] ?? ''),
+        ]);
     }
 
     private static function totales(array $d): array

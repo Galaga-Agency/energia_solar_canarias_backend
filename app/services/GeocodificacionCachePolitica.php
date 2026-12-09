@@ -17,7 +17,8 @@ final class GeocodificacionCachePolitica
             'google', 'legacy' => self::GOOGLE_TTL_SEG,
             'no_encontrado' => self::NO_ENCONTRADO_TTL_SEG,
             'error_temporal' => self::ERROR_TTL_SEG,
-            'nominatim' => null,
+            // 'proveedor': posicion exacta que da el propio portal (GoodWe SEMS+).
+            'nominatim', 'proveedor' => null,
             default => self::ERROR_TTL_SEG,
         };
 

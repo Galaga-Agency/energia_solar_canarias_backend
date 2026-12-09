@@ -13,6 +13,7 @@ Prioridades: **P0** urgente (rompe producción pronto) · **P1** importante · *
 | # | Área | Medida | Prioridad | Estado |
 |---|---|---|---|---|
 | 0 | Seguridad | **Producción sirve `config/.env` y `.git/config`**: arreglado en `.htaccess`, falta desplegar y rotar | **P0** | Pendiente (despliegue + rotación) |
+| 0b | GoodWe | El portal antiguo cerró login y datos (22/10): todo migrado a SEMS+ | **P0** | Hecho en rama, falta desplegar |
 | 1 | SolarEdge | Migrar de la API V1 (se retira el 1-nov-2026) a la V2 | **P0** | Pendiente del cliente (credencial) |
 | 2 | Despliegue | Subir backend + frontend con todo lo de abajo | **P0** | Pendiente |
 | 3 | Autenticación | Sesiones renovables (15 min + refresh rotatorio) y fin del modo antiguo | P1 | Hecho |
@@ -134,6 +135,10 @@ preproducción → producción **antes del 1-nov**.
 - Detalle: [autenticacion.md](autenticacion.md).
 
 ## 5–6. GoodWe (hecho)
+
+- **22/10/2026: GoodWe cerró el login del portal antiguo y sus datos.** Todo va ya a SEMS+
+  (login, listado, detalle, equipos, alarmas, flujo y gráficas). Detalle en [goodwe.md](goodwe.md).
+  Tras desplegar: `docker exec esc_backend php app/cron/goodwe_coordenadas.php` (posición exacta en el mapa).
 
 - Gráficas, "Hoy" e ingresos reales desde **SEMS+** (el portal antiguo devuelve gráficas vacías).
 - 91 plantas (antes 50 por la paginación).

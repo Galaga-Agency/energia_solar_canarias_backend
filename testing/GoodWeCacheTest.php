@@ -232,4 +232,16 @@ class GoodWeCacheTest extends TestCase
         $this->assertSame('planta-b', $http->cuerpos[1]['stationId']);
         $this->assertNotSame($http->cuerpos[0]['endTime'], $http->cuerpos[2]['endTime']);
     }
+
+    public function testLasRutasDeSemsPlusTienenLaValidezDeSusEquivalentesAntiguas(): void
+    {
+        $g = 'https://eu-gateway.semsportal.com/web/sems/';
+        $ttl = fn(string $url) => GoodWeCachePolitica::para($url, [])['ttl'] ?? null;
+        $this->assertSame(600, $ttl($g . 'sems-plant/api/portal/stations/page'), 'listado');
+        $this->assertSame(3600, $ttl($g . 'sems-plant/api/stations/daf8d3b8-5b93-458a-9850-9db9f9d8f947'), 'detalle');
+        $this->assertSame(60, $ttl($g . 'sems-plant/api/stations/flow?stationId=x'), 'flujo');
+        $this->assertSame(1800, $ttl($g . 'sems-plant/api/web/device/station/page'), 'equipos');
+        $this->assertSame(120, $ttl($g . 'sems-alarm/api/v2/alarm/page'), 'alarmas');
+        $this->assertNull(GoodWeCachePolitica::para($g . 'sems-user/api/v1/auth/cross-login', []), 'el login nunca se cachea');
+    }
 }

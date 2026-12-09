@@ -1,56 +1,74 @@
 # GoodWe
 
-## Situación (octubre de 2026)
+## Situación (22 de octubre de 2026)
 
-GoodWe ha dado de baja su portal antiguo, **SEMS** (`www.semsportal.com`). Al entrar sale un
-aviso de *"Platform Service Discontinuation"* que remite a **SEMS+**
-(`eu-semsplus.goodwe.com`). La API del portal antiguo, en la que se basaba la integración
-(una API sin documentar, la de su app móvil), ha quedado así:
+GoodWe ha **cerrado** su portal antiguo, **SEMS** (`www.semsportal.com`). Al entrar sale un
+aviso de *"Platform Service Discontinuation"*: *"This platform is no longer in service and no
+longer supports login"*, y remite a **SEMS+** (`semsplus.goodwe.com`). El aviso está escrito
+en el HTML de la página: **no hay ningún endpoint de "mantenimiento"** que consultar.
+
+La API del portal antiguo (sin documentar, la de su app móvil) ha ido muriendo por partes:
 
 | Qué | Endpoint del portal antiguo | Estado |
 |---|---|---|
-| Login | `v1/Common/CrossLogin` | Funciona |
-| Listado de plantas | `PowerStationMonitor/QueryPowerStationMonitor` | Funciona (máx. 50 por página) |
-| Detalle | `v3/PowerStation/GetPlantDetailByPowerstationId` | Funciona |
-| Flujo de energía | `v2/PowerStation/GetPowerflow` | Funciona |
-| Equipos | `v3/PowerStation/GetInverterAllPoint` | Funciona |
-| Alarmas | `SmartOperateMaintenance/GetPowerStationWariningInfoByMultiCondition` | Funciona |
-| **Curva de potencia** | `v2/Charts/GetPlantPowerChart` | **`lines: null` en todas las plantas** |
-| **Energía por día/mes/año** | `v2/Charts/GetChartByPlant` | **`lines: null` en todas las plantas** |
+| Curva y energía | `v2/Charts/GetPlantPowerChart`, `GetChartByPlant` | `lines: null` desde el 15/10/2026 |
+| **Login** | `v1/Common/CrossLogin` | **"Email or password error"** con la contraseña buena, desde el 22/10/2026 |
+| Listado, detalle, equipos, alarmas | `QueryPowerStationMonitor`, `GetPlantDetailByPowerstationId`, `GetInverterAllPoint`, `GetPowerStationWariningInfoByMultiCondition` | Responden "success" pero **vacíos** |
+| Flujo | `v2/PowerStation/GetPowerflow` | "system error" |
 
-Con las gráficas vacías se quedaban sin datos el bloque "Hoy", la pestaña "Producción y
-consumo" y el cálculo de ingresos reales con la tarifa del cliente.
+Producción no lo notó hasta el deploy del 22/10: el código anterior reutilizaba un token ya
+guardado. El nuevo guarda la sesión en otra tabla, necesitó hacer login y GoodWe quedó sin
+datos.
 
 ## Cómo está resuelto
 
-SEMS+ sirve esos datos desde su gateway, `https://eu-gateway.semsportal.com/web/sems/sems-plant/api/`,
-y **acepta el mismo token que da `CrossLogin`** en la cabecera `token` (JSON con `uid`,
-`timestamp`, `token`, `client`, `version` y `language`). La web de SEMS+ manda además una
-`X-Signature`, pero el gateway no la exige. Endpoints sacados del inspector de red de SEMS+:
+**Todo va ya a SEMS+**, por su gateway `https://eu-gateway.semsportal.com/web/sems/`. Los
+endpoints se sacaron del código de la web de SEMS+ y se probaron con la cuenta real:
 
-| Qué | Endpoint SEMS+ | Respuesta |
+| Qué | Endpoint SEMS+ | Notas |
 |---|---|---|
-| Curva de potencia | `POST v1/hems/power/statisticsAndPreV2` | Por minuto, en kW: `pSystem` (producción), `pConsum` (consumo), `pGrid` (red) |
-| Energía | `POST stations/statistics` (`dimension`: `day`, `month` o `year`) | kWh por periodo + totales (`production`, `proGrid`, `proPurchase`, `proSelfConsum`...) |
-| Flujo | `GET stations/flow?stationId=` | kW ahora: `pSystem`, `pGrid`, `pConsum` (sin batería) |
+| Login | `POST sems-user/api/v1/auth/cross-login` | `pwd` = Base64(MD5(contraseña)); cabecera `token` vacía firmada en `X-Signature`. Si la cuenta tuviera doble factor respondería `mfaRequired` (se registra en el log) |
+| Listado | `POST sems-plant/api/portal/stations/page` | Máx. 100 por página. `status`: 0 desconectada, 1 normal, 2 avería, 3 en espera, 11 en construcción. `pSystem` en kW |
+| Detalle | `GET sems-plant/api/stations/{id}` | Dirección, potencia instalada y **coordenadas** |
+| Equipos | `POST sems-plant/api/web/device/station/page` | `status`: 0 offline, 5 generando, 1 conectado (contador, datalogger) |
+| Alarmas | `POST sems-alarm/api/v2/alarm/page` | Máx. 20 por página. `status` 0 activas / 1 recuperadas; `startTime`/`endTime` |
+| Curva de potencia | `POST sems-plant/api/v1/hems/power/statisticsAndPreV2` | Por minuto, en kW |
+| Energía | `POST sems-plant/api/stations/statistics` | `dimension` day / month / year, con totales |
+| Flujo | `GET sems-plant/api/stations/flow?stationId=` | kW ahora (sin batería) |
+
+La sesión del login de SEMS+ (`client: semsPlusWeb`) vale para todos. Curiosamente, también
+la aceptan los endpoints del portal antiguo, pero ya no devuelven datos.
 
 `app/services/GoodWeSemsPlus.php` **traduce SEMS+ a la forma de respuesta del portal
-antiguo** (`data.lines[]` con `xy`). Así ni el frontend ni `precioRealDelCliente()` han
-tenido que cambiar. Esto es lo que hace con cada cosa:
+antiguo**, así ni `ApiControladorService`, ni el cron de avisos, ni el frontend han cambiado:
 
-- **Curva del día:** agrupa los minutos en tramos de 15 min (96 puntos, lo que espera el
-  frontend), pasa a vatios como el portal antiguo y no manda las horas que aún no han pasado.
-- **Energía:** la ventana es la que daba el portal antiguo (31 días, 12 meses o 10 años
-  hasta la fecha pedida). La producción se llama `PVGeneration`, que es la que usa el
-  cálculo de ingresos.
-- **Estadísticas** (pestaña de totales): `modelData` a partir de los totales de SEMS+.
-- **Flujo:** solo de respaldo, cuando el portal antiguo dice que la planta no tiene flujo
-  (plantas con contador de terceros, como Duna Golf). SEMS+ no da aquí la batería, y el
-  portal antiguo sí.
+- **Listado:** `powerstation_id`, `stationname`, `location`, `capacity`, `status` (con el
+  código antiguo, que interpreta `GoodWeEstado`), `pac` en **W**, `eday`, `etotal`. No hay
+  `emonth` ni coordenadas en el listado.
+- **Detalle:** `info` + `kpi` (`month_generation` desde `stations/statistics`, potencia y
+  producción desde el listado). Los ingresos de GoodWe no se rellenan: los de la app los
+  calcula el backend con la tarifa de cada cliente.
+- **Equipos:** en `data.inverterPoints`, con el `status` en palabras (`working`, `online`,
+  `offline`, `fault`, `standby`) y el código original en `statusSemsPlus`.
+- **Alarmas:** los campos ya tienen los nombres antiguos; se convierten las fechas de
+  milisegundos a `MM/DD/YYYY HH:mm:ss` en hora de Canarias y `alarmLevel` → `standard_level`.
+- **Curva, energía, estadísticas y flujo:** como antes (tramos de 15 min en W, ventanas de
+  31 días / 12 meses / 10 años, `modelData`, `powerflow`).
 
-El resto de endpoints sigue en el portal antiguo **mientras funcionen**. Cuando dejen de
-hacerlo, el camino es el mismo: buscar la llamada equivalente en el inspector de red de
-SEMS+ y traducirla en `GoodWeSemsPlus`.
+### Coordenadas para el mapa
+
+El listado de SEMS+ no trae coordenadas; el detalle de cada planta sí. Cada vez que se pide el
+detalle, `GoodWeService::detalleSemsPlus()` guarda la posición exacta en
+`geocodificacion_cache` (origen `proveedor`, no caduca) bajo la dirección del detalle **y** la
+del listado (en 12 de 91 plantas SEMS+ no las escribe igual). Para rellenarlas todas de una vez:
+
+```bash
+docker exec esc_backend php app/cron/goodwe_coordenadas.php
+```
+
+Tarda ~3 minutos: SEMS+ rechaza peticiones muy seguidas, así que va a 1,5 s por planta con un
+reintento. Sin esto, el mapa geocodifica la dirección (Nominatim): las primeras cargas del
+listado tardan ~60 s y alguna planta caía fuera de Canarias.
 
 ## Cosas que conviene saber
 
@@ -60,9 +78,10 @@ SEMS+ y traducirla en `GoodWeSemsPlus`.
   sin guardar la contraseña en esa tabla. El token tambien se actualiza en
   `bearertoken` dentro de la misma transaccion para conservar la compatibilidad.
 - **Caducidad:** `timestamp` es la fecha de emision de GoodWe, no una fecha de
-  vencimiento. Se reutiliza la sesion hasta que el portal responde `100002` o
-  SEMS+ responde `C0602`. Entonces se hace login con `GOODWE_ACCOUNT` y
+  vencimiento. Se reutiliza la sesion hasta que SEMS+ responde `C0602` (o el portal
+  antiguo `100002`). Entonces se hace login en SEMS+ con `GOODWE_ACCOUNT` y
   `GOODWE_PASSWORD`, se sustituye la sesion y se repite la consulta una sola vez.
+  Si el login falla, queda en el log `GoodWe rechazo el inicio de sesion: code=...`.
 - **Concurrencia:** un bloqueo MySQL por cuenta serializa las renovaciones. Tras
   obtenerlo se relee la base: si otra peticion ya sustituyo el token rechazado,
   se utiliza el nuevo sin volver a hacer login. El bloqueo se libera tambien
@@ -77,13 +96,13 @@ SEMS+ y traducirla en `GoodWeSemsPlus`.
   los registros antiguos de `bearertoken` no tienen el `uid` necesario para
   reconstruirla. Ese primer login puede invalidar otra instancia con la misma cuenta.
 
-- **Una sola sesión por cuenta.** Cada `CrossLogin` invalida el token anterior de la misma
+- **Una sola sesión por cuenta.** Cada login invalida el token anterior de la misma
   cuenta (`100002` en el portal antiguo, `C0602` en SEMS+). Producción, cualquier entorno
   local, Bruno o una persona en la app de GoodWe se van echando entre sí. El backend lo
   recupera solo: hace login y reintenta **una vez**. Antes reintentaba sin límite, y dos
   instancias podían quedarse en un bucle de logins.
-- **Paginación:** `QueryPowerStationMonitor` devuelve como mucho 50 plantas por página
-  aunque se pidan 200. `GetAllPlants` pide páginas hasta tener `record` (91 en octubre de 2026).
+- **Paginación:** SEMS+ devuelve como mucho 100 plantas y 20 alarmas por página aunque se
+  pidan más. `GetAllPlants` y las alarmas encadenan páginas (91 plantas en octubre de 2026).
 - **`GOODWE_API_KEY`** está en el `.env` pero **el código no la usa**. Es la clave de la
   OpenAPI oficial de GoodWe, que es de acceso restringido: los endpoints y la forma de
   autenticarse vienen en la documentación privada que GoodWe da con el acceso
@@ -102,7 +121,8 @@ comparten la consulta al portal aunque representen graficas diferentes.
 | Datos | Validez |
 |---|---|
 | Potencia y flujo actual | 60 segundos |
-| Detalle de planta y alarmas | 120 segundos |
+| Alarmas | 120 segundos |
+| Detalle de planta (datos fijos de SEMS+) | 3.600 segundos |
 | Curvas y estadisticas con periodos abiertos | 300 segundos |
 | Listado de plantas | 600 segundos |
 | Inventario de equipos | 1.800 segundos |
@@ -147,6 +167,7 @@ Para probar sin acceder a GoodWe, con el stack local arriba:
 docker compose exec -T \
   -e GOODWE_URL=http://127.0.0.1:9/ \
   -e GOODWE_PLUS_URL=http://127.0.0.1:9/sems \
+  -e GOODWE_LOGIN_URL=http://127.0.0.1:9/login \
   -e GOODWE_ACCOUNT=goodwe-cache-test@example.invalid \
   -e GOODWE_PASSWORD=solo-pruebas \
   app php testing/integracion/goodwe_cache.php
@@ -161,9 +182,10 @@ la cuenta real. Las pruebas unitarias estan en `testing/GoodWeCacheTest.php`.
 
 | Variable | Qué es |
 |---|---|
-| `GOODWE_URL` | Portal antiguo, `https://www.semsportal.com/` |
-| `GOODWE_ACCOUNT`, `GOODWE_PASSWORD` | Cuenta de SEMS (la misma en SEMS+) |
-| `GOODWE_PLUS_URL` | Opcional. Gateway de SEMS+; por defecto `https://eu-gateway.semsportal.com/web/sems/sems-plant/api` |
+| `GOODWE_URL` | Portal antiguo, `https://www.semsportal.com/`. Ya solo identifica la cuenta en `goodwe_sesiones` (no cambiarla: obligaría a un login nuevo) |
+| `GOODWE_ACCOUNT`, `GOODWE_PASSWORD` | Cuenta de SEMS+ (la misma que tenía SEMS) |
+| `GOODWE_PLUS_URL` | Opcional. Gateway de SEMS+; por defecto `https://eu-gateway.semsportal.com/web/sems/sems-plant/api` (las alarmas van al mismo gateway, servicio `sems-alarm`) |
+| `GOODWE_LOGIN_URL` | Opcional. Login de SEMS+; por defecto `https://eu-gateway.semsportal.com/web/sems/sems-user/api/v1/auth/cross-login` |
 | `GOODWE_API_KEY` | OpenAPI oficial. No se usa todavía. |
 
 En producción las tres primeras están en el `docker-compose.yml` compartido del servidor
@@ -179,7 +201,7 @@ En producción las tres primeras están en el `docker-compose.yml` compartido de
   Simula el login sin conectar con GoodWe; verifica dos procesos simultaneos,
   sustitucion, rollback (tambien con errores SQL silenciados) y primera asociacion.
   Restaura el token local y elimina los datos y restricciones de la prueba al terminar.
-- **Bruno:** carpeta `bruno/GoodWe SEMS+` (login, listado y los tres endpoints de SEMS+).
+- **Bruno:** carpeta `bruno/GoodWe SEMS+` (login y listado de SEMS+, curva, energía, flujo y equipos).
   Recuerda que cada login de Bruno invalida el token de producción.
 - **A mano:** con el admin de pruebas local, abre una planta GoodWe que esté produciendo
   y comprueba "Hoy", "Producción y consumo" (las cinco pestañas) y el flujo.
