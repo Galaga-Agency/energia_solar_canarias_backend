@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . "/../services/ZohoService.php";
+require_once __DIR__ . "/../services/ZohoAltaCliente.php";
 require_once __DIR__ . "/LogsController.php";
 
 use PhpParser\Node\Expr\Cast\String_;
@@ -141,13 +142,15 @@ class ZohoController
 
             $this->logsController->registrarLog(Logs::INFO, "Datos obtenidos correctamente desde la petición. Construyendo body para Zoho (modo POSTMAN).");
             $body = $this->construirBodyZoho($data);
+            $this->logsController->registrarLog(Logs::INFO, "Enviando datos del nuevo cliente a Zoho.");
+            $respuesta = $this->enviarDatosZoho($body, 'POST');
         } else {
             $this->logsController->registrarLog(Logs::INFO, "Datos recibidos directamente por parámetro. Construyendo body para Zoho (modo App).");
             $body = $this->construirBodyZohoCreadoApp($data);
+            $this->logsController->registrarLog(Logs::INFO, "Enviando datos del nuevo cliente a Zoho.");
+            $alta = new ZohoAltaCliente(fn(...$args) => $this->enviarDatosZoho(...$args));
+            $respuesta = $alta->crear($body, (string) $data['email'], (string) $data['usuario_id']);
         }
-
-        $this->logsController->registrarLog(Logs::INFO, "Enviando datos del nuevo cliente a Zoho.");
-        $respuesta = $this->enviarDatosZoho($body, 'POST');
 
         if (isset($respuesta['error']) && $respuesta['error']) {
             $this->logsController->registrarLog(Logs::ERROR, "Error al crear cliente en Zoho: " . $respuesta['message']);
@@ -641,7 +644,14 @@ class ZohoController
 
             // Validar si Zoho respondió con un error
             if (isset($decodedResponse['data'][0]['status']) && $decodedResponse['data'][0]['status'] === "error") {
-                throw new Exception("Error en la API de Zoho: " . ($decodedResponse['data'][0]['message'] ?? 'Mensaje no disponible'));
+                // El codigo y los detalles dicen QUE campo choca y con que ficha. Antes se
+                // tiraban y en el log solo quedaba "duplicate data".
+                return [
+                    'error' => true,
+                    'message' => "Error en la API de Zoho: " . ($decodedResponse['data'][0]['message'] ?? 'Mensaje no disponible'),
+                    'codigo' => $decodedResponse['data'][0]['code'] ?? null,
+                    'detalles' => $decodedResponse['data'][0]['details'] ?? [],
+                ];
             }
 
             return $decodedResponse;

@@ -22,7 +22,7 @@ dura una hora; se guarda en la tabla `zoho_tokens` y se renueva solo con
 
 | Operación en la app | Llamada a Zoho | Si Zoho falla |
 |---|---|---|
-| **Alta** desde la app (`POST /usuarios`) | `POST /crm/v2/Accounts` con los datos y `idApp` | **Se deshace el alta local** y responde 500: el alta es atómica. |
+| **Alta** desde la app (`POST /usuarios`) | `POST /crm/v2/Accounts` con los datos y `idApp` | **Se deshace el alta local**: el alta es atómica. Responde 409 si el cliente ya está en el CRM y no se puede enlazar, 500 si Zoho falla. |
 | **Alta** desde el CRM (`origen: "crm"`) | Con `idApp`: ninguna. Sin `idApp`: `PUT` para escribirlo en el CRM | Sin `idApp`, se deshace el alta local. |
 | **Modificación** (`PUT /usuarios/{id}`) | Busca por `idApp` y `PUT /crm/v2/Accounts/{id}` | Se guarda en local: *"Usuario actualizado. El CRM no se pudo sincronizar."* |
 | **Baja** (`DELETE /usuarios/{id}`) | Busca por `idApp` y **`PUT`** con `Usuario_en_la_app: "Inactivo"` | Se da de baja en local: *"Usuario eliminado. El CRM no se pudo sincronizar."* |
@@ -43,6 +43,20 @@ Comprobado con la documentación oficial de Zoho CRM v2:
 
 Una baja se deshace volviendo a poner `Usuario_en_la_app = "Activo"`. En la app, la re-alta
 del mismo email restaura la misma fila (mismo `usuario_id`; ver el README).
+
+### Alta de alguien que ya está en el CRM
+
+Zoho contesta `DUPLICATE_DATA` si se repite un campo único. `ZohoAltaCliente` decide:
+
+| Ficha que ya existe | Qué se hace | `data.motivo` |
+|---|---|---|
+| Mismo email, sin `idApp` o con el de este usuario (re-alta) | Se **enlaza**: `PUT` con `idApp` y `Usuario_en_la_app = Activo`. Los demás datos no se pisan | — (201) |
+| Mismo email, con el `idApp` de otro usuario | 409, no se toca | `zoho_ya_vinculado` |
+| Varias fichas con ese email | 409, no se toca | `zoho_varias_fichas` |
+| Coincide otro dato (nombre, móvil…) | 409: puede ser otra persona | `zoho_dato_repetido` + `data.campo` |
+| Cualquier otro fallo de Zoho | 500 | `zoho_no_disponible` |
+
+El campo que choca queda en `logs`. El frontend traduce `motivo` a un mensaje.
 
 ### Cuándo un fallo de Zoho bloquea y cuándo no
 

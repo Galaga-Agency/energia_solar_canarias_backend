@@ -254,7 +254,7 @@ class UsuariosController
         if ($usuariosDB->comprobarUsuario($data['email'])) {
             $logsController->registrarLog(Logs::WARNING, "Intento de creación con email existente: {$data['email']}");
             $respuesta = new Respuesta();
-            $respuesta->_409();
+            $respuesta->_409(['motivo' => 'email_registrado']);
             $respuesta->message = "El email ya está registrado.";
             echo json_encode($respuesta);
             return;
@@ -396,8 +396,17 @@ class UsuariosController
 
                 // Respuesta de error si la creación en Zoho falla
                 $respuesta = new Respuesta();
-                $respuesta->_500($resultCRM);  // Asumiendo que _500() maneja errores internos
-                $respuesta->message = "Error al crear el usuario en Zoho.";
+                // El motivo viaja en data para que el frontend diga que ha pasado. Si el
+                // cliente ya esta en el CRM es un conflicto (409), no un servidor caido.
+                $motivo = $resultCRM['motivo'] ?? ZohoAltaCliente::NO_DISPONIBLE;
+                $datosError = ['motivo' => $motivo, 'campo' => $resultCRM['campo'] ?? null];
+                if ($motivo === ZohoAltaCliente::NO_DISPONIBLE) {
+                    $respuesta->_500($datosError);
+                    $respuesta->message = "No se ha podido guardar el cliente en Zoho. No se ha creado el usuario.";
+                } else {
+                    $respuesta->_409($datosError);
+                    $respuesta->message = "El cliente ya existe en Zoho. No se ha creado el usuario.";
+                }
                 echo json_encode($respuesta);
                 return;
             }
@@ -406,7 +415,9 @@ class UsuariosController
             $conn->commit();
 
             // Log: Usuario creado exitosamente en Zoho
-            $logsController->registrarLog(Logs::INFO, "Usuario creado exitosamente en Zoho: {$data['email']}");
+            $logsController->registrarLog(Logs::INFO, empty($resultCRM['vinculado'])
+                ? "Usuario creado exitosamente en Zoho: {$data['email']}"
+                : "Usuario creado y enlazado a su ficha existente de Zoho: {$data['email']}");
 
             // Respuesta de éxito
             $respuesta = new Respuesta();
