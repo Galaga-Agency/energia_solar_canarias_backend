@@ -31,6 +31,8 @@ MENOR cuando se añade algo, PARCHE cuando se arregla algo. Cómo publicar una v
 - Historial purgado (JWT antiguo de SolarWeb, volcados `prueba.json` con datos de clientes).
 
 ### Arreglado
+- **Alta de un cliente que ya está en Zoho:** fallaba con un 500 ("duplicate data"). Si la ficha
+  tiene el mismo email y está libre, se enlaza; si no, responde 409 con el motivo en `data.motivo`.
 - **GoodWe pasa entero a SEMS+.** El 22/10/2026 GoodWe cerró el login del portal antiguo
   ("Email or password error" con la contraseña buena) y dejó sus datos vacíos: GoodWe se
   quedó sin plantas en producción. Login, listado, detalle, equipos, alarmas y flujo van ya
