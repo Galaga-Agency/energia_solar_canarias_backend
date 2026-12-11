@@ -90,9 +90,11 @@ class ZohoAltaCliente
         $body = ['data' => [['id' => $idFicha, 'idApp' => $idApp, 'Usuario_en_la_app' => 'Activo']]];
         $respuesta = ($this->enviar)($body, 'PUT', 'Clientes', $idFicha, []);
 
-        if (!is_array($respuesta) || !empty($respuesta['error'])) {
-            $detalle = is_array($respuesta) ? ($respuesta['message'] ?? 'sin detalle') : 'respuesta ilegible';
-            return $this->fallo(self::NO_DISPONIBLE, 'No se pudo enlazar la ficha de Zoho: ' . $detalle);
+        if (!is_array($respuesta)) {
+            return $this->fallo(self::NO_DISPONIBLE, 'No se pudo enlazar la ficha: respuesta de Zoho ilegible');
+        }
+        if (!empty($respuesta['error'])) {
+            return $this->fallo(self::NO_DISPONIBLE, 'No se pudo enlazar la ficha de Zoho: ' . ($respuesta['message'] ?? 'sin detalle'));
         }
         return $respuesta + ['vinculado' => true];
     }
