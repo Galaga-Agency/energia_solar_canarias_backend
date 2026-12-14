@@ -498,7 +498,9 @@ class ZohoController
                 [
                     "email" => $data['email'],
                     "origen" => $data['origen'] ?? "app",
-                    "Account_Name" => $data['nombre'] ?? "",
+                    // Nombre completo: solo con el nombre de pila, todos los "Pedro"
+                    // de la cartera chocaban entre si en Zoho.
+                    "Account_Name" => trim(($data['nombre'] ?? "") . " " . ($data['apellido'] ?? "")),
                     "apellido" => $data['apellido'] ?? "",
                     "movil" => $data['movil'] ?? "",
                     "activo" => $data['activo'] ?? "",

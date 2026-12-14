@@ -10,6 +10,7 @@ en el CRM real**.
 |---|---|---|
 | Usuario / cliente | Módulo **`Accounts`** | El backend lo llama `Clientes` (`ZohoController::$routes`). |
 | `usuarios.usuario_id` | Campo **`idApp`** (texto) | La clave que une las dos fichas. |
+| Nombre y apellidos | `Account_Name` = "Nombre Apellidos" | Antes solo el nombre de pila: todos los "Pedro" chocaban. |
 | Usuario dado de baja (`eliminado = 1`) | Campo **`Usuario_en_la_app`** = `Inactivo` | La ficha **no se borra**. |
 | Planta | Módulo `Plantas` | Solo se crean (create-only), nunca se actualizan. |
 
@@ -53,7 +54,7 @@ Zoho contesta `DUPLICATE_DATA` si se repite un campo único. `ZohoAltaCliente` d
 | Mismo email, sin `idApp` o con el de este usuario (re-alta) | Se **enlaza**: `PUT` con `idApp` y `Usuario_en_la_app = Activo`. Los demás datos no se pisan | — (201) |
 | Mismo email, con el `idApp` de otro usuario | 409, no se toca | `zoho_ya_vinculado` |
 | Varias fichas con ese email | 409, no se toca | `zoho_varias_fichas` |
-| Coincide otro dato (nombre, móvil…) | 409: puede ser otra persona | `zoho_dato_repetido` + `data.campo` |
+| Coincide otro dato (nombre, móvil, NIF…) | **Se crea igual**: solo el email bloquea un alta. El nombre va como "Nombre Apellidos (email)" y los demás datos repetidos, vacíos | — (201) |
 | Cualquier otro fallo de Zoho | 500 | `zoho_no_disponible` |
 
 El campo que choca queda en `logs`. El frontend traduce `motivo` a un mensaje.

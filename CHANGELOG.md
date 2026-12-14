@@ -31,6 +31,10 @@ MENOR cuando se añade algo, PARCHE cuando se arregla algo. Cómo publicar una v
 - Historial purgado (JWT antiguo de SolarWeb, volcados `prueba.json` con datos de clientes).
 
 ### Arreglado
+- **Zoho: clientes con el mismo nombre.** El alta mandaba solo el nombre de pila y Zoho
+  rechazaba el segundo "Pedro". Ahora manda nombre y apellidos y, si aun así el nombre
+  existe, crea la ficha como "Nombre Apellidos (email)". Igual con otros datos repetidos
+  (móvil, NIF), que se mandan vacíos. Solo un email repetido bloquea el alta.
 - **Alta de un cliente que ya está en Zoho:** fallaba con un 500 ("duplicate data"). Si la ficha
   tiene el mismo email y está libre, se enlaza; si no, responde 409 con el motivo en `data.motivo`.
 - **GoodWe pasa entero a SEMS+.** El 22/10/2026 GoodWe cerró el login del portal antiguo

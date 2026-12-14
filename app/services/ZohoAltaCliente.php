@@ -10,7 +10,9 @@
  *  - Mismo email y ficha libre (o ya de este usuario): se ENLAZA escribiendo el idApp.
  *    Es el cliente del CRM que entra en la app, o uno dado de baja que vuelve.
  *  - Mismo email pero la ficha es de otro usuario de la app: no se toca.
- *  - Coincide otro dato (el nombre, p. ej.): no se toca, puede ser otra persona.
+ *  - Coincide cualquier otro dato (nombre, movil, NIF...): es otra persona, hay muchos
+ *    "Pedro López". Solo el email bloquea un alta, asi que se crea igual: el nombre
+ *    lleva el email al lado y el resto de datos repetidos se mandan vacios.
  *
  * Las llamadas a Zoho entran por $enviar, asi las pruebas no tocan el CRM real.
  */
@@ -21,6 +23,9 @@ class ZohoAltaCliente
     public const VARIAS_FICHAS = 'zoho_varias_fichas';
     public const DATO_REPETIDO = 'zoho_dato_repetido';
     public const NO_DISPONIBLE = 'zoho_no_disponible';
+
+    /** Datos distintos que pueden chocar uno detras de otro (nombre, movil, NIF). */
+    private const MAX_REINTENTOS = 3;
 
     /** @var callable(array, string, string, string, array): mixed */
     private $enviar;
@@ -49,7 +54,49 @@ class ZohoAltaCliente
         }
 
         $campo = $respuesta['detalles']['api_name'] ?? null;
-        return $this->resolverDuplicado($email, $idApp, $campo, $respuesta['detalles']['id'] ?? null);
+        $resultado = $this->resolverDuplicado($email, $idApp, $campo, $respuesta['detalles']['id'] ?? null);
+
+        // Lo unico que no puede repetirse es el email, y resolverDuplicado() ya lo ha
+        // comprobado: si llega aqui, el email es nuevo y choca otro dato.
+        if (($resultado['motivo'] ?? null) === self::DATO_REPETIDO && $campo !== null) {
+            return $this->crearSinRepetir($body, $email, $campo);
+        }
+        return $resultado;
+    }
+
+    /**
+     * Vuelve a mandar el alta cambiando solo el dato que choca. Zoho avisa de un campo
+     * cada vez, asi que puede hacer falta mas de una vuelta.
+     */
+    private function crearSinRepetir(array $body, string $email, string $campo): array
+    {
+        for ($intento = 0; $intento < self::MAX_REINTENTOS; $intento++) {
+            if ($campo === 'email') {
+                break; // Nunca deberia pasar: el email repetido ya se ha resuelto antes.
+            }
+            if ($campo === 'Account_Name') {
+                $nombre = trim((string) ($body['data'][0]['Account_Name'] ?? ''));
+                $body['data'][0]['Account_Name'] = $nombre === '' ? $email : "$nombre ($email)";
+            } else {
+                $body['data'][0][$campo] = '';
+            }
+
+            $respuesta = ($this->enviar)($body, 'POST', 'Clientes', '', []);
+            if (is_array($respuesta) && empty($respuesta['error'])) {
+                return $respuesta;
+            }
+            if (!is_array($respuesta) || ($respuesta['codigo'] ?? null) !== 'DUPLICATE_DATA') {
+                $detalle = is_array($respuesta) ? ($respuesta['message'] ?? 'sin detalle') : 'respuesta ilegible';
+                return $this->fallo(self::NO_DISPONIBLE, $detalle);
+            }
+            $siguiente = $respuesta['detalles']['api_name'] ?? null;
+            // El mismo campo otra vez (el nombre con el email tambien existe): no hay mas que probar.
+            if ($siguiente === null || $siguiente === $campo) {
+                break;
+            }
+            $campo = $siguiente;
+        }
+        return $this->fallo(self::DATO_REPETIDO, 'Zoho sigue rechazando el alta', $campo);
     }
 
     private function resolverDuplicado(string $email, string $idApp, ?string $campo, ?string $idFicha): array

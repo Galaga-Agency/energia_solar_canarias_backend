@@ -13,19 +13,19 @@ class ZohoAltaClienteTest extends TestCase
     /** @var array<int, array> */
     private array $llamadas = [];
 
-    private function alta(array $post, ?array $busqueda = null, ?array $porId = null, ?array $put = null): array
+    private function alta(array|callable $post, ?array $busqueda = null, ?array $porId = null, ?array $put = null): array
     {
         $this->llamadas = [];
         $zoho = function (array $body, string $metodo, string $endpoint, string $id, array $query) use ($post, $busqueda, $porId, $put) {
             $this->llamadas[] = compact('metodo', 'endpoint', 'id', 'body', 'query');
             return match (true) {
-                $metodo === 'POST' => $post,
+                $metodo === 'POST' => is_callable($post) ? $post($body) : $post,
                 $metodo === 'PUT' => $put ?? ['data' => [['status' => 'success']]],
                 $endpoint === 'Clientes/search' => $busqueda,
                 default => $porId,
             };
         };
-        return (new ZohoAltaCliente($zoho))->crear(['data' => [[]]], self::EMAIL, self::ID_APP);
+        return (new ZohoAltaCliente($zoho))->crear(['data' => [['Account_Name' => 'Pedro López']]], self::EMAIL, self::ID_APP);
     }
 
     private function duplicado(string $campo = 'email'): array
@@ -75,12 +75,45 @@ class ZohoAltaClienteTest extends TestCase
         $this->assertNotContains('PUT', $this->metodos());
     }
 
-    public function testMismoNombrePeroOtroEmailNoSeEnlaza(): void
+    public function testMismoNombrePeroOtroEmailSeCreaConElEmailEnElNombre(): void
+    {
+        $post = fn(array $body) => $body['data'][0]['Account_Name'] === 'Pedro López'
+            ? $this->duplicado('Account_Name')
+            : ['data' => [['status' => 'success']]];
+        $r = $this->alta($post, null, ['data' => [$this->ficha(null, 'otra@example.com')]]);
+
+        $this->assertArrayNotHasKey('error', $r);
+        $this->assertSame('Pedro López (' . self::EMAIL . ')', end($this->llamadas)['body']['data'][0]['Account_Name']);
+        $this->assertNotContains('PUT', $this->metodos());
+    }
+
+    public function testSiTambienChocaElNombreConEmailSeExplica(): void
     {
         $r = $this->alta($this->duplicado('Account_Name'), null, ['data' => [$this->ficha(null, 'otra@example.com')]]);
         $this->assertSame(ZohoAltaCliente::DATO_REPETIDO, $r['motivo']);
-        $this->assertSame('Account_Name', $r['campo']);
-        $this->assertStringContainsString('Account_Name', $r['message']);
+        $this->assertSame(2, count(array_filter($this->metodos(), fn($m) => $m === 'POST')));
+    }
+
+    public function testMovilYNombreRepetidosNoBloquean(): void
+    {
+        $post = function (array $body) {
+            $ficha = $body['data'][0];
+            if (($ficha['movil'] ?? '') !== '') return $this->duplicado('movil');
+            if ($ficha['Account_Name'] === 'Pedro López') return $this->duplicado('Account_Name');
+            return ['data' => [['status' => 'success']]];
+        };
+        $this->llamadas = [];
+        $zoho = function (array $body, string $metodo, string $endpoint, string $id, array $query) use ($post) {
+            $this->llamadas[] = compact('metodo', 'endpoint', 'id', 'body', 'query');
+            return $metodo === 'POST' ? $post($body) : ['data' => [$this->ficha(null, 'otra@example.com')]];
+        };
+        $r = (new ZohoAltaCliente($zoho))->crear(
+            ['data' => [['Account_Name' => 'Pedro López', 'movil' => '600000000']]], self::EMAIL, self::ID_APP);
+
+        $this->assertArrayNotHasKey('error', $r);
+        $ultimo = end($this->llamadas)['body']['data'][0];
+        $this->assertSame('', $ultimo['movil']);
+        $this->assertSame('Pedro López (' . self::EMAIL . ')', $ultimo['Account_Name']);
         $this->assertNotContains('PUT', $this->metodos());
     }
 
