@@ -27,7 +27,10 @@ class ZohoAltaCliente
     /** Datos distintos que pueden chocar uno detras de otro (nombre, movil, NIF). */
     private const MAX_REINTENTOS = 3;
 
-    /** @var callable(array, string, string, string, array): mixed */
+    /**
+     * Devuelve el JSON de Zoho como array, o null si Zoho contesta 204 sin cuerpo.
+     * @var callable(array, string, string, string, array): (array|null)
+     */
     private $enviar;
 
     /** @param callable $enviar Misma firma que ZohoController::enviarDatosZoho(). */
