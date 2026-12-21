@@ -18,6 +18,9 @@
  *  - La frecuencia del usuario decide cuando toca: 'immediate' en cada pasada,
  *    'daily' y 'weekly' solo si no se le ha escrito dentro de la ventana.
  *
+ * Al final de cada pasada revisa tambien las plantas que han dejado de
+ * comunicar y avisa a los administradores: ver revisar_plantas_sin_conexion.php.
+ *
  * Uso:  php app/cron/cron_avisos_alertas.php [--dry-run]
  *
  * Cron sugerido (cada 10 minutos):
@@ -28,6 +31,7 @@ require_once __DIR__ . '/../services/correo.php';
 require_once __DIR__ . '/../DBObjects/preferenciasNotificacionesDB.php';
 require_once __DIR__ . '/../proveedores/RegistroProveedores.php';
 require_once __DIR__ . '/../services/GoodWeService.php';
+require_once __DIR__ . '/revisar_plantas_sin_conexion.php';
 
 $DRY = in_array('--dry-run', $argv ?? []);
 
@@ -438,6 +442,18 @@ foreach ($usuarios as $usuario) {
 
     $totalEnviados++;
     logmsg("Enviado a usuario $uid: " . count($alertas) . ' alerta(s)');
+}
+
+// Aviso "planta sin conexion" a los administradores. Va aqui, en la misma
+// pasada, para no tener que anadir otra linea al crontab del VPS; dentro mira
+// si es de dia y si toca (cada media hora). Un fallo suyo no tumba el cron.
+// Con --solo-usuario no corre: escribiria a todos los admins.
+if ($SOLO === null) {
+    try {
+        revisarPlantasSinConexion($db, $registro, $correo, $DRY);
+    } catch (Throwable $e) {
+        logmsg('sin conexion: ' . $e->getMessage());
+    }
 }
 
 logmsg("Hecho. $totalEnviados correo(s) enviado(s).");

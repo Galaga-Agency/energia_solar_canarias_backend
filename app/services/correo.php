@@ -614,4 +614,111 @@ class Correo
         }
     }
 
+    /**
+     * Aviso "planta sin conexion", solo para los administradores (el equipo de
+     * Energia Solar Canarias). Lo manda app/cron/revisar_plantas_sin_conexion.php.
+     *
+     * Solo en castellano: lo leen ellos, no los clientes. Sin detalle tecnico,
+     * como pidieron: que planta, de que proveedor y desde cuando.
+     *
+     * @param array $sinConexion  filas ['nombre', 'proveedor', 'desde' (texto ya formateado)]
+     * @param array $reconectadas filas ['nombre', 'proveedor']
+     */
+    public function avisoPlantasSinConexion($dataUsuario, array $sinConexion, array $reconectadas)
+    {
+        try {
+            if (!isset($dataUsuario['email']) || (empty($sinConexion) && empty($reconectadas))) {
+                return false;
+            }
+
+            $this->mail->clearAddresses();
+            $this->mail->isSMTP();
+            $this->mail->Host = $this->host;
+            $this->mail->SMTPAuth = true;
+            $this->mail->Username = $this->username;
+            $this->mail->Password = $this->password;
+            $this->aplicarCifrado();
+            $this->mail->Port = $this->port;
+            $this->mail->CharSet = 'UTF-8';
+
+            $this->mail->setFrom('admin@app-energiasolarcanarias.com', 'Energía Solar Canarias');
+            $this->mail->addAddress($dataUsuario['email'], $dataUsuario['nombre'] ?? '');
+            $this->mail->isHTML(true);
+
+            // Asunto: lo que importa primero (las caidas), con el nombre de la
+            // planta si es solo una, para que se entienda sin abrir el correo.
+            $caidas = count($sinConexion);
+            $vuelven = count($reconectadas);
+            if ($caidas === 1) {
+                $this->mail->Subject = 'Planta sin conexión: ' . $sinConexion[0]['nombre'];
+            } elseif ($caidas > 1) {
+                $this->mail->Subject = $caidas . ' plantas sin conexión';
+            } elseif ($vuelven === 1) {
+                $this->mail->Subject = 'Planta conectada de nuevo: ' . $reconectadas[0]['nombre'];
+            } else {
+                $this->mail->Subject = $vuelven . ' plantas conectadas de nuevo';
+            }
+
+            // Misma maqueta que avisoAlertas: barra de color a la izquierda y la
+            // situacion escrita al lado (el color nunca va solo, WCAG 1.4.1).
+            $fila = function (string $color, string $etiqueta, array $p, string $detalle): string {
+                return '<div style="border-left:3px solid ' . $color . ';padding:10px 0 10px 14px;margin:0 0 14px;">'
+                    . '<p style="font-size:12px;color:' . $color . ';margin:0 0 4px;'
+                    . 'text-transform:uppercase;letter-spacing:0.12em;">' . $etiqueta . '</p>'
+                    . '<p style="font-size:16px;color:#21332a;margin:0 0 4px;">'
+                    . htmlentities($p['nombre'] ?? '') . '</p>'
+                    . '<p style="font-size:14px;color:#5b5551;margin:0;line-height:1.5;">'
+                    . htmlentities(($p['proveedor'] ?? '') . ($detalle !== '' ? ' · ' . $detalle : '')) . '</p>'
+                    . '</div>';
+            };
+
+            $filas = '';
+            foreach ($sinConexion as $p) {
+                $filas .= $fila('#a32219', 'Sin conexión', $p, 'sin datos desde ' . ($p['desde'] ?? ''));
+            }
+            foreach ($reconectadas as $p) {
+                $filas .= $fila('#2f6b45', 'Conectada de nuevo', $p, 'vuelve a enviar datos');
+            }
+
+            if ($caidas > 0) {
+                $intro = $caidas === 1
+                    ? 'Esta planta ha dejado de enviar datos:'
+                    : 'Estas ' . $caidas . ' plantas han dejado de enviar datos:';
+            } else {
+                $intro = $vuelven === 1
+                    ? 'Esta planta vuelve a enviar datos:'
+                    : 'Estas plantas vuelven a enviar datos:';
+            }
+
+            $enlaceApp = htmlspecialchars($this->frontendUrl() . '/plantas', ENT_QUOTES, 'UTF-8');
+
+            $this->message =
+                '<div style="background:#f4f1ea;padding:32px 16px;font-family:Helvetica,Arial,sans-serif;">'
+                . '<div style="max-width:520px;margin:0 auto;background:#ffffff;padding:32px;">'
+                . '<p style="font-size:18px;color:#21332a;margin:0 0 16px;">Hola ' . htmlentities($dataUsuario['nombre'] ?? '') . ',</p>'
+                . '<p style="font-size:16px;color:#21332a;line-height:1.5;margin:0 0 24px;">' . $intro . '</p>'
+                . $filas
+                . '<div style="text-align:center;margin:28px 0 0;">'
+                . '<a href="' . $enlaceApp . '" style="display:inline-block;background:#e4572c;color:#f4f1ea;'
+                . 'text-decoration:none;font-size:17px;font-weight:bold;padding:14px 32px;">Ver en la aplicación</a>'
+                . '</div>'
+                . '<p style="font-size:13px;color:#5b5551;margin:24px 0 0;">'
+                . 'Solo se avisa tras dos horas seguidas sin datos de día (de 10:00 a 18:00), '
+                . 'porque muchos inversores se apagan de noche. Este aviso solo llega a los administradores; '
+                . 'se activa o se quita con los avisos por correo de Ajustes.</p>'
+                . '</div>'
+                . '<div style="text-align:center;margin-top:24px;">'
+                . '<img src="' . $this->backendUrl() . '/public/assets/img/logo-esc-2026.png"'
+                . ' width="200" style="width:200px;height:auto;" alt="Energía Solar Canarias">'
+                . '</div>'
+                . '</div>';
+
+            $this->mail->Body = $this->message;
+            return $this->mail->send();
+        } catch (Exception $e) {
+            error_log("Error en avisoPlantasSinConexion: " . $e->getMessage());
+            return false;
+        }
+    }
+
 }

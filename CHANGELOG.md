@@ -8,6 +8,13 @@ MENOR cuando se añade algo, PARCHE cuando se arregla algo. Cómo publicar una v
 ## [Sin publicar]
 
 ### Añadido
+- **Aviso "planta sin conexión"** (pedido por ESC): correo a los administradores con los avisos
+  por correo activos cuando una planta lleva dos horas seguidas sin comunicar, de día (10:00 a
+  18:00, hora canaria), y otro cuando vuelve. Una vez por caída; si más de la mitad de las plantas
+  de un proveedor caen a la vez se trata como caída del proveedor y no se avisa. Corre dentro de
+  `cron_avisos_alertas.php` (cada media hora), sin tocar el crontab. Reglas en
+  `app/services/PlantasSinConexion.php`, tabla nueva `plantas_sin_conexion` (migración
+  `2026_12_18`). SolarEdge solo se puede saber por día ("no ha enviado nada hoy").
 - `documentacion/plan-mejoras.md`: todas las medidas de mejora por prioridad.
 - docker-compose local: cron de avisos de alertas (cada 10 min, correo a Mailpit), sincronización
   con Zoho en perfil opcional, healthchecks y phpMyAdmin con versión fija.

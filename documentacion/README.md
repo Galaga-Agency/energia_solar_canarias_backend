@@ -50,5 +50,7 @@ Navegador / app móvil / programa con clave de API
 Cron (app/cron/):
   cron_refresh_tokens_proveedores.php   renueva tokens de proveedor (servicio token-refresher, cada 6 h)
   cron_avisos_alertas.php               un correo por usuario con sus alertas nuevas (opt-in)
+                                        y, al final, revisar_plantas_sin_conexion.php: aviso a los
+                                        admins de plantas que dejan de comunicar (de día, tras 2 h)
   cron_llamar_endpoint_zoho.php         sincronización programada con Zoho
 ```
